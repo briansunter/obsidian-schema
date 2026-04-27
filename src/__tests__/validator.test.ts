@@ -1,4 +1,4 @@
-import {describe, expect, test} from "vitest";
+import {describe, expect, test} from "bun:test";
 import {createAjv} from "../schema-config";
 import {validateNote, type CompiledRule} from "../validator";
 import type {NoteValidationData, SchemaRule} from "../types";
@@ -14,7 +14,9 @@ function compile(rule: SchemaRule): CompiledRule {
 	};
 }
 
-function makeData(overrides: Partial<NoteValidationData> & {tags?: string[]}): NoteValidationData {
+function makeData(
+	overrides: Partial<NoteValidationData> & {tags?: string[]},
+): NoteValidationData {
 	return {
 		tags: [],
 		$file: fileMeta,
@@ -22,8 +24,8 @@ function makeData(overrides: Partial<NoteValidationData> & {tags?: string[]}): N
 	};
 }
 
-describe("validateNote", () => {
-	test("tag selector applies to matching notes", () => {
+describe("validateNote — selectors", () => {
+	test("tag selector matches notes with that tag", () => {
 		const rule = compile({
 			id: "r1",
 			name: "Project rule",
@@ -41,16 +43,28 @@ describe("validateNote", () => {
 		});
 		expect(matching).toHaveLength(1);
 		expect(matching[0]?.message).toContain("status");
+	});
 
-		const nonMatching = validateNote({
+	test("tag selector does not fire when tag is absent", () => {
+		const rule = compile({
+			id: "r1",
+			name: "Project rule",
+			selector: {
+				type: "object",
+				properties: {tags: {type: "array", contains: {const: "project"}}},
+				required: ["tags"],
+			},
+			schema: {type: "object", required: ["status"]},
+		});
+		const result = validateNote({
 			data: makeData({tags: ["other"]}),
 			rules: [rule],
 			filePath: "b.md",
 		});
-		expect(nonMatching).toHaveLength(0);
+		expect(result).toHaveLength(0);
 	});
 
-	test("type selector applies to matching notes", () => {
+	test("type selector matches by frontmatter property", () => {
 		const rule = compile({
 			id: "r2",
 			name: "Meeting rule",
@@ -80,7 +94,102 @@ describe("validateNote", () => {
 		).toHaveLength(1);
 	});
 
-	test("disabled rule is skipped", () => {
+	test("anyOf-over-contains handles multi-tag synonyms", () => {
+		const rule = compile({
+			id: "r3",
+			name: "Show",
+			selector: {
+				type: "object",
+				properties: {
+					tags: {
+						type: "array",
+						anyOf: [
+							{contains: {const: "show"}},
+							{contains: {const: "tv-show"}},
+						],
+					},
+				},
+				required: ["tags"],
+			},
+			schema: {type: "object", required: ["title"]},
+		});
+		expect(
+			validateNote({data: makeData({tags: ["show"]}), rules: [rule], filePath: "a.md"}),
+		).toHaveLength(1);
+		expect(
+			validateNote({data: makeData({tags: ["tv-show"]}), rules: [rule], filePath: "b.md"}),
+		).toHaveLength(1);
+		expect(
+			validateNote({data: makeData({tags: ["movie"]}), rules: [rule], filePath: "c.md"}),
+		).toHaveLength(0);
+	});
+
+	test("folder-anchored selector via $file.path", () => {
+		const rule = compile({
+			id: "blog",
+			name: "Astro blog",
+			selector: {
+				type: "object",
+				properties: {
+					$file: {
+						type: "object",
+						properties: {path: {type: "string", pattern: "^notes/blog/"}},
+						required: ["path"],
+					},
+				},
+				required: ["$file"],
+			},
+			schema: {type: "object", required: ["date"]},
+		});
+		const inFolder = validateNote({
+			data: makeData({$file: {...fileMeta, path: "notes/blog/post.md"}}),
+			rules: [rule],
+			filePath: "notes/blog/post.md",
+		});
+		expect(inFolder).toHaveLength(1);
+		const outOfFolder = validateNote({
+			data: makeData({$file: {...fileMeta, path: "notes/other/post.md"}}),
+			rules: [rule],
+			filePath: "notes/other/post.md",
+		});
+		expect(outOfFolder).toHaveLength(0);
+	});
+
+	test("`not` clause excludes templates from a tag selector", () => {
+		const rule = compile({
+			id: "book",
+			name: "Book",
+			selector: {
+				type: "object",
+				properties: {tags: {type: "array", contains: {const: "book"}}},
+				required: ["tags"],
+				not: {
+					properties: {
+						tags: {type: "array", contains: {const: "template"}},
+					},
+				},
+			},
+			schema: {type: "object", required: ["author"]},
+		});
+		expect(
+			validateNote({
+				data: makeData({tags: ["book"]}),
+				rules: [rule],
+				filePath: "real.md",
+			}),
+		).toHaveLength(1);
+		expect(
+			validateNote({
+				data: makeData({tags: ["book", "template"]}),
+				rules: [rule],
+				filePath: "tmpl.md",
+			}),
+		).toHaveLength(0);
+	});
+});
+
+describe("validateNote — enabled flag", () => {
+	test("disabled rule with enabled: false is skipped (selector not run)", () => {
 		const rule = compile({
 			id: "r3",
 			name: "Disabled",
@@ -92,7 +201,32 @@ describe("validateNote", () => {
 		).toHaveLength(0);
 	});
 
-	test("required, type, enum, and date format errors are reported", () => {
+	test("enabled: true is treated as active", () => {
+		const rule = compile({
+			id: "r3",
+			name: "Enabled",
+			enabled: true,
+			schema: {type: "object", required: ["x"]},
+		});
+		expect(
+			validateNote({data: makeData({}), rules: [rule], filePath: "x.md"}),
+		).toHaveLength(1);
+	});
+
+	test("undefined enabled is treated as active (default)", () => {
+		const rule = compile({
+			id: "r3",
+			name: "Default",
+			schema: {type: "object", required: ["x"]},
+		});
+		expect(
+			validateNote({data: makeData({}), rules: [rule], filePath: "x.md"}),
+		).toHaveLength(1);
+	});
+});
+
+describe("validateNote — error reporting", () => {
+	test("reports required, type, enum, format errors with keywords", () => {
 		const rule = compile({
 			id: "r4",
 			name: "Project schema",
@@ -118,7 +252,7 @@ describe("validateNote", () => {
 		expect(keywords).toContain("format");
 	});
 
-	test("multiple Ajv errors preserved (allErrors)", () => {
+	test("collects all errors (allErrors mode)", () => {
 		const rule = compile({
 			id: "r5",
 			name: "Many required",
@@ -130,5 +264,364 @@ describe("validateNote", () => {
 			filePath: "x.md",
 		});
 		expect(issues).toHaveLength(3);
+	});
+
+	test("each issue includes filePath, ruleId, ruleName", () => {
+		const rule = compile({
+			id: "rid",
+			name: "rname",
+			schema: {type: "object", required: ["x"]},
+		});
+		const issues = validateNote({
+			data: makeData({}),
+			rules: [rule],
+			filePath: "specific/file.md",
+		});
+		expect(issues).toHaveLength(1);
+		expect(issues[0]).toMatchObject({
+			filePath: "specific/file.md",
+			ruleId: "rid",
+			ruleName: "rname",
+		});
+	});
+
+	test("no issues when schema passes", () => {
+		const rule = compile({
+			id: "ok",
+			name: "ok",
+			schema: {type: "object", required: ["title"]},
+		});
+		const issues = validateNote({
+			data: makeData({title: "hello"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues).toEqual([]);
+	});
+
+	test("multiple matching rules produce issues from each", () => {
+		const r1 = compile({
+			id: "r1",
+			name: "needs-a",
+			schema: {type: "object", required: ["a"]},
+		});
+		const r2 = compile({
+			id: "r2",
+			name: "needs-b",
+			schema: {type: "object", required: ["b"]},
+		});
+		const issues = validateNote({data: makeData({}), rules: [r1, r2], filePath: "x.md"});
+		expect(issues).toHaveLength(2);
+		expect(issues.map((i) => i.ruleId).sort()).toEqual(["r1", "r2"]);
+	});
+
+	test("non-matching selector means schema not even run", () => {
+		const rule = compile({
+			id: "r1",
+			name: "scoped",
+			selector: {
+				type: "object",
+				properties: {tags: {type: "array", contains: {const: "x"}}},
+				required: ["tags"],
+			},
+			schema: {type: "object", required: ["never_checked"]},
+		});
+		const issues = validateNote({
+			data: makeData({tags: ["other"]}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues).toEqual([]);
+	});
+});
+
+describe("validateNote — error message formatting", () => {
+	test('"required" → must have required property "<field>"', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", required: ["title"]},
+		});
+		const issues = validateNote({data: makeData({}), rules: [rule], filePath: "x.md"});
+		expect(issues[0]?.message).toBe('must have required property "title"');
+	});
+
+	test('"enum" → must be one of: <values>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {status: {type: "string", enum: ["a", "b", "c"]}},
+			},
+		});
+		const issues = validateNote({
+			data: makeData({status: "x"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must be one of: a, b, c");
+	});
+
+	test('"type" → must be <type>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {n: {type: "integer"}}},
+		});
+		const issues = validateNote({
+			data: makeData({n: "string"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must be integer");
+	});
+
+	test('"format" → must match format "<format>"', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {d: {type: "string", format: "date"}}},
+		});
+		const issues = validateNote({
+			data: makeData({d: "nope"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe('must match format "date"');
+	});
+
+	test('"minLength" → must be at least <n> characters', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {s: {type: "string", minLength: 3}}},
+		});
+		const issues = validateNote({
+			data: makeData({s: "ab"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must be at least 3 characters");
+	});
+
+	test('"maxLength" → must be at most <n> characters', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {s: {type: "string", maxLength: 3}}},
+		});
+		const issues = validateNote({
+			data: makeData({s: "abcd"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must be at most 3 characters");
+	});
+
+	test('"minimum" → must be >= <n>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {n: {type: "integer", minimum: 1}}},
+		});
+		const issues = validateNote({
+			data: makeData({n: 0}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must be >= 1");
+	});
+
+	test('"maximum" → must be <= <n>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {n: {type: "integer", maximum: 10}}},
+		});
+		const issues = validateNote({
+			data: makeData({n: 11}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must be <= 10");
+	});
+
+	test('"minItems" → must contain at least <n> items', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {arr: {type: "array", minItems: 2}},
+			},
+		});
+		const issues = validateNote({
+			data: makeData({arr: [1]}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must contain at least 2 items");
+	});
+
+	test('"maxItems" → must contain at most <n> items', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {arr: {type: "array", maxItems: 1}},
+			},
+		});
+		const issues = validateNote({
+			data: makeData({arr: [1, 2]}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must contain at most 1 items");
+	});
+
+	test('"pattern" → must match pattern <pattern>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {s: {type: "string", pattern: "^a"}}},
+		});
+		const issues = validateNote({
+			data: makeData({s: "b"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe("must match pattern ^a");
+	});
+
+	test('"additionalProperties" → must not have additional property "<k>"', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {
+					a: {type: "string"},
+					tags: {type: "array"},
+					$file: {type: "object"},
+				},
+				additionalProperties: false,
+			},
+		});
+		const issues = validateNote({
+			data: makeData({a: "x", extra: 1}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		const ap = issues.find((i) => i.keyword === "additionalProperties");
+		expect(ap?.message).toBe('must not have additional property "extra"');
+	});
+
+	test('"const" → must equal <JSON value>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {flag: {const: "yes"}}},
+		});
+		const issues = validateNote({
+			data: makeData({flag: "no"}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.message).toBe('must equal "yes"');
+	});
+
+	test('"contains" → must contain a matching item', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {arr: {type: "array", contains: {const: "needle"}}},
+			},
+		});
+		const issues = validateNote({
+			data: makeData({arr: ["a", "b"]}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		const c = issues.find((i) => i.keyword === "contains");
+		expect(c?.message).toBe("must contain a matching item");
+	});
+
+	test("unknown keyword falls back to Ajv message", () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {n: {type: "integer", multipleOf: 5}},
+			},
+		});
+		const issues = validateNote({
+			data: makeData({n: 3}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		const m = issues.find((i) => i.keyword === "multipleOf");
+		expect(m?.message).toBeTruthy();
+		expect(typeof m?.message).toBe("string");
+	});
+});
+
+describe("validateNote — instancePath labelling", () => {
+	test("root-level error labels as 'note'", () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", required: ["title"]},
+		});
+		const issues = validateNote({data: makeData({}), rules: [rule], filePath: "x.md"});
+		expect(issues[0]?.instancePath).toBe("note");
+	});
+
+	test("first-level field strips the leading slash", () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {type: "object", properties: {title: {type: "string"}}},
+		});
+		const issues = validateNote({
+			data: makeData({title: 123}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.instancePath).toBe("title");
+	});
+
+	test("nested field uses dot separator", () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: {
+					meta: {
+						type: "object",
+						properties: {confidence: {type: "number"}},
+					},
+				},
+			},
+		});
+		const issues = validateNote({
+			data: makeData({meta: {confidence: "high"}}),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues[0]?.instancePath).toBe("meta.confidence");
+	});
+});
+
+describe("validateNote — empty rules", () => {
+	test("empty rules array yields no issues", () => {
+		expect(
+			validateNote({data: makeData({}), rules: [], filePath: "x.md"}),
+		).toEqual([]);
 	});
 });

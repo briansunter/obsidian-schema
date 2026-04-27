@@ -1,0 +1,32 @@
+import {mock} from "bun:test";
+
+class TFile {
+	constructor(
+		public path: string,
+		public basename: string,
+		public extension: string,
+	) {}
+}
+
+class App {}
+
+function getAllTags(cache: {
+	tags?: Array<{tag: string}>;
+	frontmatter?: {tags?: unknown};
+}): string[] {
+	const out: string[] = [];
+	if (cache?.tags) {
+		for (const t of cache.tags) out.push(t.tag);
+	}
+	const fmt = cache?.frontmatter?.tags;
+	if (Array.isArray(fmt)) {
+		for (const t of fmt) {
+			if (typeof t === "string") out.push(t.startsWith("#") ? t : `#${t}`);
+		}
+	} else if (typeof fmt === "string") {
+		out.push(fmt.startsWith("#") ? fmt : `#${fmt}`);
+	}
+	return out;
+}
+
+mock.module("obsidian", () => ({TFile, App, getAllTags}));
