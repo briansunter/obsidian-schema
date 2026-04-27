@@ -2,6 +2,8 @@
 
 Validate notes in your Obsidian vault against user-defined [JSON Schema](https://json-schema.org/) rules. Each rule decides which notes it applies to (`selector`) and how those notes must look (`schema`). Validation results show up in a dedicated sidebar view and an optional status bar indicator.
 
+![Note Schema sidebar showing a book note flagged for a missing "author" property](docs/screenshot.png)
+
 The plugin is fully local. It does not make network requests, fetch remote schemas, or transmit any vault contents.
 
 ## Contents
