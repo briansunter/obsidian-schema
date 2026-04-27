@@ -1,8 +1,159 @@
-/*
+.note-schema-view {
+	padding: 0.5rem 0.75rem;
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+}
 
-This CSS file will be included with your plugin, and
-available in the app when your plugin is enabled.
+.note-schema-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding-bottom: 0.5rem;
+	border-bottom: 1px solid var(--background-modifier-border);
+	margin-bottom: 0.5rem;
+}
 
-If your plugin does not need CSS, delete this file.
+.note-schema-title {
+	font-weight: 600;
+}
 
-*/
+.note-schema-summary {
+	color: var(--text-muted);
+	margin-right: auto;
+}
+
+.note-schema-summary--error {
+	color: var(--text-error);
+}
+
+.note-schema-toolbar-btn {
+	background: transparent;
+	border: none;
+	color: var(--text-muted);
+	cursor: pointer;
+	padding: 0.15rem 0.3rem;
+	border-radius: 4px;
+}
+
+.note-schema-toolbar-btn:hover {
+	color: var(--text-normal);
+	background: var(--background-secondary);
+}
+
+.note-schema-empty {
+	padding: 1rem 0.25rem;
+	color: var(--text-muted);
+}
+
+.note-schema-empty-actions {
+	display: flex;
+	gap: 0.5rem;
+	margin-top: 0.5rem;
+	flex-wrap: wrap;
+}
+
+.note-schema-empty-actions button {
+	cursor: pointer;
+}
+
+.note-schema-config-error {
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-left: 3px solid var(--text-error);
+	padding: 0.4rem 0.6rem;
+	margin-bottom: 0.75rem;
+	border-radius: 4px;
+}
+
+.note-schema-config-error h4 {
+	color: var(--text-error);
+	margin: 0 0 0.25rem 0;
+	font-size: var(--font-ui-small);
+}
+
+.note-schema-config-error ul {
+	margin: 0;
+	padding-left: 1rem;
+}
+
+.note-schema-config-path {
+	font-family: var(--font-monospace);
+	color: var(--text-muted);
+}
+
+.note-schema-file-group {
+	margin-bottom: 0.75rem;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	background: var(--background-secondary);
+	overflow: hidden;
+}
+
+.note-schema-file-header {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5rem;
+	padding: 0.35rem 0.6rem;
+	cursor: pointer;
+	background: var(--background-secondary);
+}
+
+.note-schema-file-header:hover {
+	background: var(--background-modifier-hover);
+}
+
+.note-schema-file-name {
+	font-weight: 600;
+}
+
+.note-schema-file-path {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.note-schema-file-count {
+	color: var(--text-error);
+	font-variant-numeric: tabular-nums;
+}
+
+.note-schema-issues {
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.note-schema-issue {
+	display: grid;
+	grid-template-columns: minmax(80px, max-content) minmax(60px, max-content) 1fr;
+	gap: 0.5rem;
+	padding: 0.3rem 0.6rem;
+	cursor: pointer;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.note-schema-issue:first-child {
+	border-top: none;
+}
+
+.note-schema-issue:hover {
+	background: var(--background-modifier-hover);
+}
+
+.note-schema-issue-rule {
+	color: var(--interactive-accent);
+}
+
+.note-schema-issue-path {
+	color: var(--text-muted);
+	font-family: var(--font-monospace);
+}
+
+.note-schema-issue-message {
+	color: var(--text-normal);
+}
+
+.note-schema-status {
+	cursor: pointer;
+}

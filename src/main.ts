@@ -1,99 +1,168 @@
-import {App, Editor, MarkdownView, Modal, Notice, Plugin} from 'obsidian';
-import {DEFAULT_SETTINGS, MyPluginSettings, SampleSettingTab} from "./settings";
+import {Platform, Plugin, TAbstractFile, TFile, debounce} from "obsidian";
+import {DEFAULT_SETTINGS, SchemaPluginSettings, SchemaSettingTab} from "./settings";
+import {ValidationService} from "./validation-service";
+import {
+	SCHEMA_RESULTS_VIEW_TYPE,
+	SchemaResultsView,
+} from "./views/schema-results-view";
+import {
+	activateResultsView,
+	createExampleSchemaFile,
+	openSchemaFile,
+	registerCommands,
+} from "./commands";
 
-// Remember to rename these classes and interfaces!
-
-export default class MyPlugin extends Plugin {
-	settings: MyPluginSettings;
+export default class SchemaPlugin extends Plugin {
+	settings: SchemaPluginSettings;
+	service: ValidationService;
+	private statusBarEl: HTMLElement | null = null;
 
 	async onload() {
 		await this.loadSettings();
 
-		// This creates an icon in the left ribbon.
-		this.addRibbonIcon('dice', 'Sample', (evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
+		this.service = new ValidationService(this.app, () => this.settings.schemaPath);
+
+		this.registerView(
+			SCHEMA_RESULTS_VIEW_TYPE,
+			(leaf) =>
+				new SchemaResultsView(leaf, this.service, {
+					onValidate: () => {
+						void (async () => {
+							await this.service.reloadConfig();
+							await this.service.validateVault();
+						})();
+					},
+					onOpenSchema: () =>
+						void openSchemaFile({
+							plugin: this,
+							service: this.service,
+							getSchemaPath: () => this.settings.schemaPath,
+						}),
+					onCreateExample: () =>
+						void createExampleSchemaFile({
+							plugin: this,
+							service: this.service,
+							getSchemaPath: () => this.settings.schemaPath,
+						}),
+				}),
+		);
+
+		registerCommands({
+			plugin: this,
+			service: this.service,
+			getSchemaPath: () => this.settings.schemaPath,
 		});
 
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status bar text');
+		this.addSettingTab(new SchemaSettingTab(this.app, this));
 
-		// This adds a simple command that can be triggered anywhere
-		this.addCommand({
-			id: 'open-modal-simple',
-			name: 'Open modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
+		this.refreshStatusBar();
+		this.service.subscribe(() => this.updateStatusBar());
+
+		this.registerVaultListeners();
+
+		this.app.workspace.onLayoutReady(async () => {
+			await this.service.reloadConfig();
+			if (this.settings.validateOnStartup) {
+				await this.service.validateVault();
 			}
 		});
-		// This adds an editor command that can perform some operation on the current editor instance
-		this.addCommand({
-			id: 'replace-selected',
-			name: 'Replace selected content',
-			editorCallback: (editor: Editor, view: MarkdownView) => {
-				editor.replaceSelection('Sample editor command');
-			}
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-modal-complex',
-			name: 'Open modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
-
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
-				}
-				return false;
-			}
-		});
-
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(document, 'click', (evt: MouseEvent) => {
-			new Notice("Click");
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000));
-
 	}
 
 	onunload() {
+		this.statusBarEl = null;
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData() as Partial<MyPluginSettings>);
+		this.settings = Object.assign(
+			{},
+			DEFAULT_SETTINGS,
+			(await this.loadData()) as Partial<SchemaPluginSettings>,
+		);
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
 	}
-}
 
-class SampleModal extends Modal {
-	constructor(app: App) {
-		super(app);
+	refreshStatusBar(): void {
+		if (this.settings.showStatusBar && !Platform.isMobile) {
+			if (!this.statusBarEl) {
+				this.statusBarEl = this.addStatusBarItem();
+				this.statusBarEl.addClass("note-schema-status");
+				this.statusBarEl.addEventListener("click", () => void activateResultsView(this));
+			}
+			this.updateStatusBar();
+		} else if (this.statusBarEl) {
+			this.statusBarEl.detach();
+			this.statusBarEl = null;
+		}
 	}
 
-	onOpen() {
-		let {contentEl} = this;
-		contentEl.setText('Woah!');
+	private updateStatusBar(): void {
+		if (!this.statusBarEl) return;
+		const state = this.service.getState();
+		if (state.isRunning) {
+			this.statusBarEl.setText("Schemas: validating…");
+			return;
+		}
+		if (this.service.hasConfigErrors()) {
+			this.statusBarEl.setText("Schemas: config error");
+			return;
+		}
+		const count = this.service.totalIssueCount();
+		this.statusBarEl.setText(`Schemas: ${count} ${count === 1 ? "issue" : "issues"}`);
 	}
 
-	onClose() {
-		const {contentEl} = this;
-		contentEl.empty();
+	private registerVaultListeners(): void {
+		const validateFileNow = (file: TFile) => this.service.validateFile(file);
+		const debouncedValidate = debounce(validateFileNow, 300, true);
+
+		const reloadAndValidate = async () => {
+			await this.service.reloadConfig();
+			await this.service.validateVault();
+		};
+		const debouncedReload = debounce(() => void reloadAndValidate(), 500, true);
+
+		this.registerEvent(
+			this.app.metadataCache.on("changed", (file) => {
+				if (!this.settings.validateOnMetadataChange) return;
+				if (!(file instanceof TFile) || file.extension !== "md") return;
+				if (file.path === this.settings.schemaPath) return;
+				debouncedValidate(file);
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("modify", (file: TAbstractFile) => {
+				if (!(file instanceof TFile)) return;
+				if (file.path === this.settings.schemaPath) {
+					debouncedReload();
+				}
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("delete", (file: TAbstractFile) => {
+				if (file.path === this.settings.schemaPath) {
+					void reloadAndValidate();
+					return;
+				}
+				this.service.removeFile(file.path);
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("rename", (file: TAbstractFile, oldPath: string) => {
+				if (oldPath === this.settings.schemaPath || file.path === this.settings.schemaPath) {
+					void reloadAndValidate();
+					return;
+				}
+				if (file instanceof TFile && file.extension === "md") {
+					this.service.renameFile(oldPath, file);
+				} else {
+					this.service.removeFile(oldPath);
+				}
+			}),
+		);
 	}
 }

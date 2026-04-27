@@ -1,90 +1,107 @@
-# Obsidian Sample Plugin
+# Note Schema
 
-This is a sample plugin for Obsidian (https://obsidian.md).
+Validate notes in your Obsidian vault against user-defined [JSON Schema](https://json-schema.org/) rules. Each rule decides which notes it applies to (`selector`) and how those notes must look (`schema`). Validation results show up in a dedicated sidebar view and an optional status bar indicator.
 
-This project uses TypeScript to provide type checking and documentation.
-The repo depends on the latest plugin API (obsidian.d.ts) in TypeScript Definition format, which contains TSDoc comments describing what it does.
+The plugin is fully local. It does not make network requests, fetch remote schemas, or transmit any vault contents.
 
-This sample plugin demonstrates some of the basic functionality the plugin API can do.
-- Adds a ribbon icon, which shows a Notice when clicked.
-- Adds a command "Open modal (simple)" which opens a Modal.
-- Adds a plugin setting tab to the settings page.
-- Registers a global click event and output 'click' to the console.
-- Registers a global interval which logs 'setInterval' to the console.
+## Features
 
-## First time developing plugins?
+- Generic JSON Schema (Draft-07 via [Ajv](https://ajv.js.org/)) for both selection and validation.
+- One config file at the vault root (default `note-schema.json`) with any number of rules.
+- Sidebar view groups issues by note, with rule name, JSON path, and a readable error message.
+- Optional status bar item shows the issue count or a config error indicator.
+- Automatic re-validation on metadata changes; full re-validation when the schema file changes.
+- Five stable commands for opening the schema file, opening results, and validating on demand.
 
-Quick starting guide for new plugin devs:
+## Getting started
 
-- Check if [someone already developed a plugin for what you want](https://obsidian.md/plugins)! There might be an existing plugin similar enough that you can partner up with.
-- Make a copy of this repo as a template with the "Use this template" button (login to GitHub if you don't see it).
-- Clone your repo to a local development folder. For convenience, you can place this folder in your `.obsidian/plugins/your-plugin-name` folder.
-- Install NodeJS, then run `npm i` in the command line under your repo folder.
-- Run `npm run dev` to compile your plugin from `main.ts` to `main.js`.
-- Make changes to `main.ts` (or create new `.ts` files). Those changes should be automatically compiled into `main.js`.
-- Reload Obsidian to load the new version of your plugin.
-- Enable plugin in settings window.
-- For updates to the Obsidian API run `npm update` in the command line under your repo folder.
+1. Install and enable the plugin.
+2. Run **Note Schema: Create example schema file** from the command palette. This writes a starter `note-schema.json` at the vault root and opens it.
+3. Edit the rules to fit your vault. Save the file — the plugin reloads automatically and re-validates.
+4. Open the **Schema results** view from the right sidebar (or run **Note Schema: Open schema results**).
 
-## Releasing new releases
-
-- Update your `manifest.json` with your new version number, such as `1.0.1`, and the minimum Obsidian version required for your latest release.
-- Update your `versions.json` file with `"new-plugin-version": "minimum-obsidian-version"` so older versions of Obsidian can download an older version of your plugin that's compatible.
-- Create new GitHub release using your new version number as the "Tag version". Use the exact version number, don't include a prefix `v`. See here for an example: https://github.com/obsidianmd/obsidian-sample-plugin/releases
-- Upload the files `manifest.json`, `main.js`, `styles.css` as binary attachments. Note: The manifest.json file must be in two places, first the root path of your repository and also in the release.
-- Publish the release.
-
-> You can simplify the version bump process by running `npm version patch`, `npm version minor` or `npm version major` after updating `minAppVersion` manually in `manifest.json`.
-> The command will bump version in `manifest.json` and `package.json`, and add the entry for the new version to `versions.json`
-
-## Adding your plugin to the community plugin list
-
-- Check the [plugin guidelines](https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines).
-- Publish an initial version.
-- Make sure you have a `README.md` file in the root of your repo.
-- Make a pull request at https://github.com/obsidianmd/obsidian-releases to add your plugin.
-
-## How to use
-
-- Clone this repo.
-- Make sure your NodeJS is at least v16 (`node --version`).
-- `npm i` or `yarn` to install dependencies.
-- `npm run dev` to start compilation in watch mode.
-
-## Manually installing the plugin
-
-- Copy over `main.js`, `styles.css`, `manifest.json` to your vault `VaultFolder/.obsidian/plugins/your-plugin-id/`.
-
-## Improve code quality with eslint
-- [ESLint](https://eslint.org/) is a tool that analyzes your code to quickly find problems. You can run ESLint against your plugin to find common bugs and ways to improve your code. 
-- This project already has eslint preconfigured, you can invoke a check by running`npm run lint`
-- Together with a custom eslint [plugin](https://github.com/obsidianmd/eslint-plugin) for Obsidan specific code guidelines.
-- A GitHub action is preconfigured to automatically lint every commit on all branches.
-
-## Funding URL
-
-You can include funding URLs where people who use your plugin can financially support it.
-
-The simple way is to set the `fundingUrl` field to your link in your `manifest.json` file:
+## Schema config format
 
 ```json
 {
-    "fundingUrl": "https://buymeacoffee.com"
-}
-```
-
-If you have multiple URLs, you can also do:
-
-```json
-{
-    "fundingUrl": {
-        "Buy Me a Coffee": "https://buymeacoffee.com",
-        "GitHub Sponsor": "https://github.com/sponsors",
-        "Patreon": "https://www.patreon.com/"
+  "version": 1,
+  "rules": [
+    {
+      "id": "project-notes",
+      "name": "Project notes",
+      "selector": {
+        "type": "object",
+        "properties": {
+          "tags": { "type": "array", "contains": { "const": "project" } }
+        },
+        "required": ["tags"]
+      },
+      "schema": {
+        "type": "object",
+        "required": ["status", "owner"],
+        "properties": {
+          "status": { "type": "string", "enum": ["planned", "active", "blocked", "done"] },
+          "owner":  { "type": "string", "minLength": 1 },
+          "due":    { "type": "string", "format": "date" }
+        }
+      }
     }
+  ]
 }
 ```
 
-## API Documentation
+Each rule:
 
-See https://docs.obsidian.md
+- `id` — stable identifier (used in error messages).
+- `name` — human-readable name shown in the sidebar.
+- `enabled` — optional, defaults to `true`. Set to `false` to disable.
+- `selector` — optional JSON Schema. If omitted, the rule applies to every markdown note. If present, the rule only applies to notes whose data passes the selector.
+- `schema` — required JSON Schema applied to matching notes.
+
+## Note data shape
+
+Each note is converted into a JSON object before validation:
+
+- All YAML frontmatter fields become top-level properties (so you can validate `status`, `type`, `owner`, etc. directly).
+- Frontmatter tags and inline `#tag` references are merged into a normalized `tags: string[]` array (no leading `#`, deduped).
+- File metadata is exposed under the reserved key `$file`: `{ path, basename, extension }`. A user frontmatter key called `$file` is overwritten.
+- Note body content is **not** validated in this version.
+
+## Commands
+
+| ID | Description |
+|---|---|
+| `note-schema:open-schema-results` | Open the schema results sidebar. |
+| `note-schema:validate-vault` | Reload config and validate every markdown note. |
+| `note-schema:open-schema-file` | Open the configured schema file. |
+| `note-schema:create-example-schema-file` | Create a starter `note-schema.json` if one does not exist. |
+| `note-schema:validate-current-note` | Validate just the active note. |
+
+## Settings
+
+- **Schema file path** — vault path to the rules file (default `note-schema.json`).
+- **Validate on startup** — run a full vault validation when Obsidian opens.
+- **Validate on metadata change** — re-validate a note when its frontmatter or tags change.
+- **Show status bar** — display the issue count in the bottom status bar (desktop only).
+
+## Privacy
+
+- No network requests. No telemetry. No remote schemas.
+- All validation runs locally inside Obsidian.
+
+## What's not validated yet
+
+- Note body content.
+- Auto-fixes for invalid frontmatter — issues are reported only.
+
+## Development
+
+```bash
+npm install
+npm run dev      # watch + rebuild
+npm run build    # type-check + production bundle
+npm test         # run unit tests with vitest
+npm run lint
+```
+
+The bundle (`main.js`) is generated and is intentionally not committed. Releases include `main.js`, `manifest.json`, and `styles.css`.
