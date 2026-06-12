@@ -1,4 +1,4 @@
-import {App, PluginSettingTab, Setting, TFile} from "obsidian";
+import {App, PluginSettingTab, Setting, TFile, debounce} from "obsidian";
 import type SchemaPlugin from "./main";
 import {createExampleSchemaFile, openSchemaFile} from "./commands";
 
@@ -28,6 +28,12 @@ export class SchemaSettingTab extends PluginSettingTab {
 		const {containerEl} = this;
 		containerEl.empty();
 
+		// debounce the expensive reload+validate so rapid keystrokes don't trigger repeated full-vault scans
+		const debouncedReloadAndValidate = debounce(async () => {
+			await this.plugin.service.reloadConfig();
+			await this.plugin.service.validateVault();
+		}, 600, true);
+
 		new Setting(containerEl)
 			.setName("Schema file path")
 			.setDesc("Path within the vault to the rules file.")
@@ -38,8 +44,7 @@ export class SchemaSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						this.plugin.settings.schemaPath = value.trim() || "note-schema.json";
 						await this.plugin.saveSettings();
-						await this.plugin.service.reloadConfig();
-						await this.plugin.service.validateVault();
+						debouncedReloadAndValidate();
 					}),
 			);
 

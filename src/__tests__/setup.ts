@@ -29,4 +29,4 @@ function getAllTags(cache: {
 	return out;
 }
 
-mock.module("obsidian", () => ({TFile, App, getAllTags}));
+void mock.module("obsidian", () => ({TFile, App, getAllTags}));

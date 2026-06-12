@@ -92,7 +92,13 @@ export function registerCommands(deps: CommandDeps): void {
 			if (checking) return true;
 			void (async () => {
 				if (!service.hasUsableConfig()) await service.reloadConfig();
-				service.validateFile(file);
+				if (!service.hasUsableConfig()) {
+					new Notice(
+						"No usable schema config found — check the results view for details.",
+					);
+				} else {
+					service.validateFile(file);
+				}
 				void activateResultsView(plugin);
 			})();
 			return true;

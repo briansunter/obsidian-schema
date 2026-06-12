@@ -100,10 +100,7 @@ export class ValidationService {
 
 	validateFile(file: TFile): void {
 		if (file.extension !== "md") return;
-		if (!this.hasUsableConfig()) {
-			this.setState({});
-			return;
-		}
+		if (!this.hasUsableConfig()) return;
 
 		const data = this.buildDataForFile(file);
 		const issues = validateNote({data, rules: this.compiledRules, filePath: file.path});
@@ -127,7 +124,7 @@ export class ValidationService {
 	renameFile(oldPath: string, newFile: TFile): void {
 		const next = {...this.state.issuesByFile};
 		delete next[oldPath];
-		this.state = {...this.state, issuesByFile: next};
+		this.setState({issuesByFile: next});
 		this.validateFile(newFile);
 	}
 

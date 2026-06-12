@@ -1,4 +1,4 @@
-import {Platform, Plugin, TAbstractFile, TFile, debounce} from "obsidian";
+import {Debouncer, Platform, Plugin, TAbstractFile, TFile, debounce} from "obsidian";
 import {DEFAULT_SETTINGS, SchemaPluginSettings, SchemaSettingTab} from "./settings";
 import {ValidationService} from "./validation-service";
 import {
@@ -13,8 +13,8 @@ import {
 } from "./commands";
 
 export default class SchemaPlugin extends Plugin {
-	settings: SchemaPluginSettings;
-	service: ValidationService;
+	settings!: SchemaPluginSettings;
+	service!: ValidationService;
 	private statusBarEl: HTMLElement | null = null;
 
 	async onload() {
@@ -114,8 +114,25 @@ export default class SchemaPlugin extends Plugin {
 	}
 
 	private registerVaultListeners(): void {
-		const validateFileNow = (file: TFile) => this.service.validateFile(file);
-		const debouncedValidate = debounce(validateFileNow, 300, true);
+		// one debouncer per file path so rapid changes to different files are each handled
+		const fileValidators = new Map<string, Debouncer<[TFile], void>>();
+
+		const getValidator = (path: string): Debouncer<[TFile], void> => {
+			let d = fileValidators.get(path);
+			if (!d) {
+				d = debounce((file: TFile) => {
+					fileValidators.delete(file.path);
+					void this.service.validateFile(file);
+				}, 300, true);
+				fileValidators.set(path, d);
+			}
+			return d;
+		};
+
+		const cancelValidator = (path: string) => {
+			fileValidators.get(path)?.cancel();
+			fileValidators.delete(path);
+		};
 
 		const reloadAndValidate = async () => {
 			await this.service.reloadConfig();
@@ -128,7 +145,7 @@ export default class SchemaPlugin extends Plugin {
 				if (!this.settings.validateOnMetadataChange) return;
 				if (!(file instanceof TFile) || file.extension !== "md") return;
 				if (file.path === this.settings.schemaPath) return;
-				debouncedValidate(file);
+				getValidator(file.path)(file);
 			}),
 		);
 
@@ -147,6 +164,7 @@ export default class SchemaPlugin extends Plugin {
 					void reloadAndValidate();
 					return;
 				}
+				cancelValidator(file.path);
 				this.service.removeFile(file.path);
 			}),
 		);
@@ -157,6 +175,7 @@ export default class SchemaPlugin extends Plugin {
 					void reloadAndValidate();
 					return;
 				}
+				cancelValidator(oldPath);
 				if (file instanceof TFile && file.extension === "md") {
 					this.service.renameFile(oldPath, file);
 				} else {

@@ -4,6 +4,7 @@ import {
 	createAjv,
 	EXAMPLE_SCHEMA_FILE_CONTENTS,
 } from "../schema-config";
+import type {SchemaConfig} from "../types";
 
 describe("createAjv", () => {
 	test("returns an Ajv instance with formats registered", () => {
@@ -41,11 +42,11 @@ describe("EXAMPLE_SCHEMA_FILE_CONTENTS", () => {
 	});
 
 	test("parses as valid JSON", () => {
-		expect(() => JSON.parse(EXAMPLE_SCHEMA_FILE_CONTENTS)).not.toThrow();
+		expect(() => { JSON.parse(EXAMPLE_SCHEMA_FILE_CONTENTS); }).not.toThrow();
 	});
 
 	test("has version 1 and 2 example rules", () => {
-		const parsed = JSON.parse(EXAMPLE_SCHEMA_FILE_CONTENTS);
+		const parsed = JSON.parse(EXAMPLE_SCHEMA_FILE_CONTENTS) as SchemaConfig;
 		expect(parsed.version).toBe(1);
 		expect(parsed.rules).toHaveLength(2);
 	});
@@ -384,5 +385,87 @@ describe("compileConfigFromText — per-rule shape errors", () => {
 		);
 		expect(result.configIssues[0]?.path).toBe("rules.[0]");
 		expect(result.configIssues[1]?.path).toBe("rules.[1]");
+	});
+});
+
+describe("compileConfigFromText — duplicate ids and $id collisions", () => {
+	test("duplicate rule id yields a config issue and only the first is compiled", () => {
+		const result = compileConfigFromText(
+			JSON.stringify({
+				version: 1,
+				rules: [
+					{id: "dupe", name: "first", schema: {type: "object"}},
+					{id: "dupe", name: "second", schema: {type: "object"}},
+				],
+			}),
+		);
+		expect(result.compiledRules).toHaveLength(1);
+		expect(result.compiledRules[0]?.rule.name).toBe("first");
+		expect(result.configIssues).toHaveLength(1);
+		expect(result.configIssues[0]?.message).toContain('"dupe" is defined more than once');
+		expect(result.configIssues[0]?.path).toBe("rules.dupe");
+	});
+
+	test("duplicate rule id among multiple rules skips all subsequent duplicates", () => {
+		const result = compileConfigFromText(
+			JSON.stringify({
+				version: 1,
+				rules: [
+					{id: "a", name: "a1", schema: {type: "object"}},
+					{id: "a", name: "a2", schema: {type: "object"}},
+					{id: "b", name: "b1", schema: {type: "object"}},
+					{id: "a", name: "a3", schema: {type: "object"}},
+				],
+			}),
+		);
+		expect(result.compiledRules.map((r) => r.rule.name)).toEqual(["a1", "b1"]);
+		expect(result.configIssues).toHaveLength(2);
+	});
+
+	test("two rules with schemas sharing the same $id both compile successfully", () => {
+		const result = compileConfigFromText(
+			JSON.stringify({
+				version: 1,
+				rules: [
+					{
+						id: "rule-one",
+						name: "Rule One",
+						schema: {$id: "http://example.com/shared-id", type: "object", required: ["foo"]},
+					},
+					{
+						id: "rule-two",
+						name: "Rule Two",
+						schema: {$id: "http://example.com/shared-id", type: "object", required: ["bar"]},
+					},
+				],
+			}),
+		);
+		expect(result.configIssues).toEqual([]);
+		expect(result.compiledRules).toHaveLength(2);
+		expect(result.compiledRules.map((r) => r.rule.id).sort()).toEqual(["rule-one", "rule-two"]);
+	});
+
+	test("two rules with selectors sharing the same $id both compile successfully", () => {
+		const result = compileConfigFromText(
+			JSON.stringify({
+				version: 1,
+				rules: [
+					{
+						id: "s-one",
+						name: "Selector One",
+						selector: {$id: "http://example.com/sel-id", type: "object"},
+						schema: {type: "object"},
+					},
+					{
+						id: "s-two",
+						name: "Selector Two",
+						selector: {$id: "http://example.com/sel-id", type: "object"},
+						schema: {type: "object"},
+					},
+				],
+			}),
+		);
+		expect(result.configIssues).toEqual([]);
+		expect(result.compiledRules).toHaveLength(2);
 	});
 });

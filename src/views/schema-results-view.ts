@@ -80,14 +80,23 @@ export class SchemaResultsView extends ItemView {
 
 		const count = this.service.totalIssueCount();
 		const configErrors = this.service.hasConfigErrors();
+		const state = this.service.getState();
 		const summary = toolbar.createSpan({cls: "note-schema-summary"});
-		if (this.service.getState().isRunning) {
+		if (state.isRunning) {
 			summary.setText("Validating…");
 		} else if (configErrors) {
 			summary.setText("Config error");
 			summary.addClass("note-schema-summary--error");
 		} else {
 			summary.setText(`${count} ${count === 1 ? "issue" : "issues"}`);
+			if (state.lastRunAt) {
+				const time = new Date(state.lastRunAt).toLocaleTimeString(undefined, {
+					hour: "2-digit",
+					minute: "2-digit",
+				});
+				const lastRun = toolbar.createSpan({cls: "note-schema-last-run"});
+				lastRun.setText(`· checked ${time}`);
+			}
 		}
 
 		const refresh = toolbar.createEl("button", {cls: "note-schema-toolbar-btn"});

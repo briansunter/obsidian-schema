@@ -64,8 +64,8 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 		return {compiledRules: [], configIssues: issues, configLoaded: true};
 	}
 
-	const ajv = createAjv();
 	const compiledRules: CompiledRule[] = [];
+	const seenIds = new Set<string>();
 
 	for (let i = 0; i < config.rules.length; i++) {
 		const raw = config.rules[i] as Partial<SchemaRule> | undefined;
@@ -80,6 +80,13 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 			issues.push({message: "Rule is missing required string field \"id\".", path: rulePath});
 			continue;
 		}
+
+		if (seenIds.has(raw.id)) {
+			issues.push({message: `Rule "${raw.id}" is defined more than once.`, path: rulePath});
+			continue;
+		}
+		seenIds.add(raw.id);
+
 		if (typeof raw.name !== "string" || raw.name.length === 0) {
 			issues.push({
 				message: `Rule "${raw.id}" is missing required string field "name".`,
@@ -94,6 +101,8 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 			});
 			continue;
 		}
+
+		const ajv = createAjv();
 
 		let selectorFn;
 		if (raw.selector !== undefined) {

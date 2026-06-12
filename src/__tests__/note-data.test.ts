@@ -281,7 +281,7 @@ describe("buildNoteValidationData", () => {
 
 		test("the function is pure — does not mutate the frontmatter input", () => {
 			const fm: Record<string, unknown> = {tags: ["a"], extra: 1};
-			const snapshot = JSON.parse(JSON.stringify(fm));
+			const snapshot = JSON.parse(JSON.stringify(fm)) as Record<string, unknown>;
 			buildNoteValidationData({frontmatter: fm, allTags: ["#b"], fileMeta});
 			expect(fm).toEqual(snapshot);
 		});
