@@ -541,3 +541,5 @@ bun run lint
 ```
 
 The bundle (`main.js`) is generated and is intentionally not committed. Releases include `main.js`, `manifest.json`, and `styles.css`.
+
+Releases start in the `0.x` range. The version-bump script refuses major-version bumps unless `ALLOW_MAJOR_VERSION_BUMP=1` is set explicitly for a manually approved release.

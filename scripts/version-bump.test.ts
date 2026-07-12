@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	applyVersionBump,
+	assertMajorVersionApproval,
 	assertReleaseMetadata,
 	isValidSemVer,
 	resolveTargetVersion,
@@ -73,6 +74,26 @@ describe("isValidSemVer", () => {
 		expect(isValidSemVer("1.0")).toBe(false);
 		expect(isValidSemVer("v1.0.0")).toBe(false);
 		expect(isValidSemVer("undefined")).toBe(false);
+	});
+});
+
+describe("assertMajorVersionApproval", () => {
+	test("rejects a major bump without explicit approval", () => {
+		expect(() =>
+			assertMajorVersionApproval("0.0.1", "1.0.0", undefined),
+		).toThrow(/requires manual approval/);
+	});
+
+	test("allows a major bump with explicit approval", () => {
+		expect(() =>
+			assertMajorVersionApproval("0.0.1", "1.0.0", "1"),
+		).not.toThrow();
+	});
+
+	test("allows patch and minor bumps without approval", () => {
+		expect(() =>
+			assertMajorVersionApproval("0.0.1", "0.1.0", undefined),
+		).not.toThrow();
 	});
 });
 
@@ -179,6 +200,7 @@ describe("applyVersionBump — directory integration", () => {
 	beforeEach(() => {
 		// ensure no stray lifecycle env leaks in
 		delete process.env.npm_package_version;
+		delete process.env.ALLOW_MAJOR_VERSION_BUMP;
 	});
 
 	test("uses package.json version as fallback and writes both files", () => {
@@ -201,12 +223,36 @@ describe("applyVersionBump — directory integration", () => {
 	test("envVersion overrides package.json version", () => {
 		const dir = fixtureDir();
 		dirs.push(dir);
-		const target = applyVersionBump({ dir, envVersion: "2.5.0" });
-		expect(target).toBe("2.5.0");
+		const target = applyVersionBump({ dir, envVersion: "1.5.0" });
+		expect(target).toBe("1.5.0");
 		const manifest = readJson(join(dir, "manifest.json")) as {
 			version: string;
 		};
-		expect(manifest.version).toBe("2.5.0");
+		expect(manifest.version).toBe("1.5.0");
+	});
+
+	test("rejects an unapproved major bump before writing", () => {
+		const dir = fixtureDir();
+		dirs.push(dir);
+		const beforeManifest = readFileSync(join(dir, "manifest.json"), "utf8");
+		const beforeVersions = readFileSync(join(dir, "versions.json"), "utf8");
+		expect(() => applyVersionBump({ dir, envVersion: "2.0.0" })).toThrow(
+			/requires manual approval/,
+		);
+		expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(
+			beforeManifest,
+		);
+		expect(readFileSync(join(dir, "versions.json"), "utf8")).toBe(
+			beforeVersions,
+		);
+	});
+
+	test("allows a manually approved major bump", () => {
+		const dir = fixtureDir();
+		dirs.push(dir);
+		process.env.ALLOW_MAJOR_VERSION_BUMP = "1";
+		const target = applyVersionBump({ dir, envVersion: "2.0.0" });
+		expect(target).toBe("2.0.0");
 	});
 
 	test("leaves files unchanged when the bump would fail", () => {

@@ -7,6 +7,7 @@
  *  - Reject missing or malformed SemVer *before* writing anything, so a bad bump
  *    never produces a manifest with `version: undefined` or a `versions.json`
  *    entry keyed by `"undefined"`.
+ *  - Require `ALLOW_MAJOR_VERSION_BUMP=1` for an automated major-version bump.
  *  - Preserve the existing `versions.json` map and only add the new
  *    `targetVersion -> minAppVersion` entry when it is absent; assert the entry is
  *    consistent when present.
@@ -19,6 +20,24 @@ export const SEMVER_RE =
 
 export function isValidSemVer(value: unknown): value is string {
 	return typeof value === "string" && SEMVER_RE.test(value.trim());
+}
+
+/** Require explicit approval before crossing a major-version boundary. */
+export function assertMajorVersionApproval(
+	currentVersion: unknown,
+	targetVersion: string,
+	approval: string | undefined,
+): void {
+	if (!isValidSemVer(currentVersion) || !isValidSemVer(targetVersion)) return;
+
+	const currentMajor = Number(currentVersion.split(".")[0]);
+	const targetMajor = Number(targetVersion.split(".")[0]);
+	if (targetMajor > currentMajor && approval !== "1") {
+		throw new Error(
+			`Major version bump from ${currentVersion} to ${targetVersion} requires manual approval. ` +
+			"Set ALLOW_MAJOR_VERSION_BUMP=1 to continue.",
+		);
+	}
 }
 
 /** Pick the target version, preferring the lifecycle-provided env value. */
@@ -163,6 +182,11 @@ export function applyVersionBump(opts: ApplyOptions): string {
 	const packageVersion =
 		typeof pkg?.version === "string" ? pkg.version : undefined;
 	const targetVersion = resolveTargetVersion(envVersion, packageVersion);
+	assertMajorVersionApproval(
+		manifest.version,
+		targetVersion,
+		process.env.ALLOW_MAJOR_VERSION_BUMP,
+	);
 	const result = updateVersionDocuments({ manifest, versions, targetVersion });
 	assertReleaseMetadata({ ...result, targetVersion });
 
