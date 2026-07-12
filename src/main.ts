@@ -1,6 +1,17 @@
-import {Debouncer, Platform, Plugin, TAbstractFile, TFile, debounce} from "obsidian";
-import {DEFAULT_SETTINGS, SchemaPluginSettings, SchemaSettingTab} from "./settings";
-import {ValidationService} from "./validation-service";
+import {
+	type Debouncer,
+	Platform,
+	Plugin,
+	type TAbstractFile,
+	TFile,
+	debounce,
+} from "obsidian";
+import {
+	DEFAULT_SETTINGS,
+	type SchemaPluginSettings,
+	SchemaSettingTab,
+} from "./settings";
+import { ValidationService } from "./validation-service";
 import {
 	SCHEMA_RESULTS_VIEW_TYPE,
 	SchemaResultsView,
@@ -20,38 +31,22 @@ export default class SchemaPlugin extends Plugin {
 	async onload() {
 		await this.loadSettings();
 
-		this.service = new ValidationService(this.app, () => this.settings.schemaPath);
+		this.service = new ValidationService(
+			this.app,
+			() => this.settings.schemaPath,
+		);
 
 		this.registerView(
 			SCHEMA_RESULTS_VIEW_TYPE,
 			(leaf) =>
 				new SchemaResultsView(leaf, this.service, {
-					onValidate: () => {
-						void (async () => {
-							await this.service.reloadConfig();
-							await this.service.validateVault();
-						})();
-					},
-					onOpenSchema: () =>
-						void openSchemaFile({
-							plugin: this,
-							service: this.service,
-							getSchemaPath: () => this.settings.schemaPath,
-						}),
-					onCreateExample: () =>
-						void createExampleSchemaFile({
-							plugin: this,
-							service: this.service,
-							getSchemaPath: () => this.settings.schemaPath,
-						}),
+					onValidate: () => void this.service.refresh(),
+					onOpenSchema: () => void openSchemaFile({ plugin: this }),
+					onCreateExample: () => void createExampleSchemaFile({ plugin: this }),
 				}),
 		);
 
-		registerCommands({
-			plugin: this,
-			service: this.service,
-			getSchemaPath: () => this.settings.schemaPath,
-		});
+		registerCommands({ plugin: this });
 
 		this.addSettingTab(new SchemaSettingTab(this.app, this));
 
@@ -89,7 +84,18 @@ export default class SchemaPlugin extends Plugin {
 			if (!this.statusBarEl) {
 				this.statusBarEl = this.addStatusBarItem();
 				this.statusBarEl.addClass("note-schema-status");
-				this.statusBarEl.addEventListener("click", () => void activateResultsView(this));
+				this.statusBarEl.setAttr("role", "button");
+				this.statusBarEl.setAttr("tabindex", "0");
+				this.statusBarEl.addEventListener(
+					"click",
+					() => void activateResultsView(this),
+				);
+				this.statusBarEl.addEventListener("keydown", (event) => {
+					if (event.key === "Enter" || event.key === " ") {
+						event.preventDefault();
+						void activateResultsView(this);
+					}
+				});
 			}
 			this.updateStatusBar();
 		} else if (this.statusBarEl) {
@@ -110,7 +116,9 @@ export default class SchemaPlugin extends Plugin {
 			return;
 		}
 		const count = this.service.totalIssueCount();
-		this.statusBarEl.setText(`Schemas: ${count} ${count === 1 ? "issue" : "issues"}`);
+		this.statusBarEl.setText(
+			`Schemas: ${count} ${count === 1 ? "issue" : "issues"}`,
+		);
 	}
 
 	private registerVaultListeners(): void {
@@ -120,10 +128,14 @@ export default class SchemaPlugin extends Plugin {
 		const getValidator = (path: string): Debouncer<[TFile], void> => {
 			let d = fileValidators.get(path);
 			if (!d) {
-				d = debounce((file: TFile) => {
-					fileValidators.delete(file.path);
-					void this.service.validateFile(file);
-				}, 300, true);
+				d = debounce(
+					(file: TFile) => {
+						fileValidators.delete(file.path);
+						void this.service.validateFile(file);
+					},
+					300,
+					true,
+				);
 				fileValidators.set(path, d);
 			}
 			return d;
@@ -134,10 +146,7 @@ export default class SchemaPlugin extends Plugin {
 			fileValidators.delete(path);
 		};
 
-		const reloadAndValidate = async () => {
-			await this.service.reloadConfig();
-			await this.service.validateVault();
-		};
+		const reloadAndValidate = () => this.service.refresh();
 		const debouncedReload = debounce(() => void reloadAndValidate(), 500, true);
 
 		this.registerEvent(
@@ -171,7 +180,10 @@ export default class SchemaPlugin extends Plugin {
 
 		this.registerEvent(
 			this.app.vault.on("rename", (file: TAbstractFile, oldPath: string) => {
-				if (oldPath === this.settings.schemaPath || file.path === this.settings.schemaPath) {
+				if (
+					oldPath === this.settings.schemaPath ||
+					file.path === this.settings.schemaPath
+				) {
 					void reloadAndValidate();
 					return;
 				}

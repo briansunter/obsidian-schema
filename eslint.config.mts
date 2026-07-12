@@ -1,7 +1,15 @@
-import tseslint from 'typescript-eslint';
+import tseslint from "typescript-eslint";
 import obsidianmd from "eslint-plugin-obsidianmd";
 import globals from "globals";
 import { globalIgnores } from "eslint/config";
+import type { Linter } from "eslint";
+
+// eslint-plugin-obsidianmd's `recommended` preset is an iterable config (it implements
+// Symbol.iterator) whose plugin-level types predate eslint's resolved flat-config shape.
+// Runtime spread is correct; the cast bridges the type gap to the resolved Linter.Config.
+const obsidianRecommended = obsidianmd.configs?.recommended as unknown as
+	| Linter.Config[]
+	| undefined;
 
 export default tseslint.config(
 	{
@@ -11,22 +19,29 @@ export default tseslint.config(
 			},
 			parserOptions: {
 				projectService: {
-					allowDefaultProject: [
-						'eslint.config.js',
-						'manifest.json'
-					]
+					allowDefaultProject: ["eslint.config.js", "manifest.json"],
 				},
 				tsconfigRootDir: import.meta.dirname,
-				extraFileExtensions: ['.json']
+				extraFileExtensions: [".json"],
 			},
 		},
 	},
-	...obsidianmd.configs.recommended,
+	...(obsidianRecommended ?? []),
+	{
+		files: ["scripts/**/*.ts"],
+		languageOptions: {
+			globals: {
+				...globals.node,
+			},
+		},
+		rules: {
+			"import/no-nodejs-modules": "off",
+		},
+	},
 	globalIgnores([
 		"node_modules",
 		"dist",
 		"esbuild.config.mjs",
-		"version-bump.mjs",
 		"versions.json",
 		"main.js",
 		".scratch",

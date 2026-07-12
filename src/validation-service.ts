@@ -1,9 +1,14 @@
-import {App, getAllTags, TFile} from "obsidian";
-import type {ConfigIssue, NoteFileMeta, ValidationIssue, ValidationState} from "./types";
-import {buildNoteValidationData} from "./note-data";
-import {compileConfigFromText} from "./schema-config";
-import type {CompiledRule} from "./validator";
-import {validateNote} from "./validator";
+import { type App, getAllTags, TFile } from "obsidian";
+import type {
+	ConfigIssue,
+	NoteFileMeta,
+	ValidationIssue,
+	ValidationState,
+} from "./types";
+import { buildNoteValidationData } from "./note-data";
+import { compileConfigFromText } from "./schema-config";
+import type { CompiledRule } from "./validator";
+import { validateNote } from "./validator";
 
 type Listener = () => void;
 
@@ -39,7 +44,7 @@ export class ValidationService {
 	}
 
 	private setState(patch: Partial<ValidationState>) {
-		this.state = {...this.state, ...patch};
+		this.state = { ...this.state, ...patch };
 		this.emit();
 	}
 
@@ -65,7 +70,9 @@ export class ValidationService {
 			const msg = err instanceof Error ? err.message : String(err);
 			this.compiledRules = [];
 			this.setState({
-				configIssues: [{message: `Could not read schema file at "${path}": ${msg}`}],
+				configIssues: [
+					{ message: `Could not read schema file at "${path}": ${msg}` },
+				],
 				configLoaded: false,
 				schemaFileExists: true,
 				issuesByFile: {},
@@ -86,6 +93,12 @@ export class ValidationService {
 		return this.state.configLoaded && this.compiledRules.length > 0;
 	}
 
+	/** Reload the schema config, then re-validate the whole vault. */
+	async refresh(): Promise<void> {
+		await this.reloadConfig();
+		await this.validateVault();
+	}
+
 	private buildDataForFile(file: TFile) {
 		const cache = this.app.metadataCache.getFileCache(file);
 		const frontmatter = cache?.frontmatter ?? null;
@@ -95,7 +108,7 @@ export class ValidationService {
 			basename: file.basename,
 			extension: "md",
 		};
-		return buildNoteValidationData({frontmatter, allTags, fileMeta});
+		return buildNoteValidationData({ frontmatter, allTags, fileMeta });
 	}
 
 	validateFile(file: TFile): void {
@@ -103,28 +116,32 @@ export class ValidationService {
 		if (!this.hasUsableConfig()) return;
 
 		const data = this.buildDataForFile(file);
-		const issues = validateNote({data, rules: this.compiledRules, filePath: file.path});
+		const issues = validateNote({
+			data,
+			rules: this.compiledRules,
+			filePath: file.path,
+		});
 
-		const next = {...this.state.issuesByFile};
+		const next = { ...this.state.issuesByFile };
 		if (issues.length > 0) {
 			next[file.path] = issues;
 		} else {
 			delete next[file.path];
 		}
-		this.setState({issuesByFile: next});
+		this.setState({ issuesByFile: next });
 	}
 
 	removeFile(path: string): void {
 		if (!(path in this.state.issuesByFile)) return;
-		const next = {...this.state.issuesByFile};
+		const next = { ...this.state.issuesByFile };
 		delete next[path];
-		this.setState({issuesByFile: next});
+		this.setState({ issuesByFile: next });
 	}
 
 	renameFile(oldPath: string, newFile: TFile): void {
-		const next = {...this.state.issuesByFile};
+		const next = { ...this.state.issuesByFile };
 		delete next[oldPath];
-		this.setState({issuesByFile: next});
+		this.setState({ issuesByFile: next });
 		this.validateFile(newFile);
 	}
 
@@ -134,11 +151,11 @@ export class ValidationService {
 			return;
 		}
 		this.fullRunInFlight = true;
-		this.setState({isRunning: true});
+		this.setState({ isRunning: true });
 
 		try {
 			if (!this.hasUsableConfig()) {
-				this.setState({issuesByFile: {}, lastRunAt: Date.now()});
+				this.setState({ issuesByFile: {}, lastRunAt: Date.now() });
 				return;
 			}
 
@@ -146,14 +163,18 @@ export class ValidationService {
 			const files = this.app.vault.getMarkdownFiles();
 			for (const file of files) {
 				const data = this.buildDataForFile(file);
-				const issues = validateNote({data, rules: this.compiledRules, filePath: file.path});
+				const issues = validateNote({
+					data,
+					rules: this.compiledRules,
+					filePath: file.path,
+				});
 				if (issues.length > 0) issuesByFile[file.path] = issues;
 			}
 
-			this.setState({issuesByFile, lastRunAt: Date.now()});
+			this.setState({ issuesByFile, lastRunAt: Date.now() });
 		} finally {
 			this.fullRunInFlight = false;
-			this.setState({isRunning: false});
+			this.setState({ isRunning: false });
 			if (this.pendingFullRun) {
 				this.pendingFullRun = false;
 				void this.validateVault();
@@ -163,7 +184,8 @@ export class ValidationService {
 
 	totalIssueCount(): number {
 		let count = 0;
-		for (const list of Object.values(this.state.issuesByFile)) count += list.length;
+		for (const list of Object.values(this.state.issuesByFile))
+			count += list.length;
 		return count;
 	}
 
@@ -172,4 +194,4 @@ export class ValidationService {
 	}
 }
 
-export type {ConfigIssue, ValidationIssue};
+export type { ConfigIssue, ValidationIssue };

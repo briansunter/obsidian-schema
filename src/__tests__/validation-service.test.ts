@@ -1,12 +1,16 @@
-import {beforeEach, describe, expect, mock, test} from "bun:test";
-import {TFile} from "obsidian";
-import {ValidationService} from "../validation-service";
-import {EXAMPLE_SCHEMA_FILE_CONTENTS} from "../schema-config";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { TFile } from "obsidian";
+import { ValidationService } from "../validation-service";
+import { EXAMPLE_SCHEMA_FILE_CONTENTS } from "../schema-config";
 
 // Runtime points at our test mock (bunfig preload mocks "obsidian"). The real
 // `obsidian.d.ts` declares TFile with no constructor, so cast through a
 // permissive type.
-type TFileCtor = new (path: string, basename: string, extension: string) => TFile & {
+type TFileCtor = new (
+	path: string,
+	basename: string,
+	extension: string,
+) => TFile & {
 	path: string;
 	basename: string;
 	extension: string;
@@ -35,7 +39,8 @@ class FakeApp {
 		} = {},
 	) {
 		const ext = opts.extension ?? "md";
-		const basename = opts.basename ?? path.split("/").pop()!.replace(/\.md$/, "");
+		const basename =
+			opts.basename ?? path.split("/").pop()!.replace(/\.md$/, "");
 		const file = new MockTFile(path, basename, ext);
 		this.files.set(path, {
 			file,
@@ -59,7 +64,7 @@ class FakeApp {
 			newPath.split("/").pop()!.replace(/\.md$/, ""),
 			"md",
 		);
-		this.files.set(newPath, {...entry, file: renamed});
+		this.files.set(newPath, { ...entry, file: renamed });
 		return renamed;
 	}
 
@@ -79,7 +84,7 @@ class FakeApp {
 				return entry.contents;
 			},
 			create: async (path: string, contents: string) => {
-				const file = this.addFile(path, {contents});
+				const file = this.addFile(path, { contents });
 				return file;
 			},
 		};
@@ -92,7 +97,7 @@ class FakeApp {
 				if (!entry) return null;
 				return {
 					frontmatter: entry.frontmatter,
-					tags: entry.tagsInBody.map((t) => ({tag: t})),
+					tags: entry.tagsInBody.map((t) => ({ tag: t })),
 				};
 			},
 		};
@@ -133,7 +138,7 @@ describe("ValidationService — config loading", () => {
 	});
 
 	test("reloadConfig with valid schema sets configLoaded=true", async () => {
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 		const s = service.getState();
 		expect(s.schemaFileExists).toBe(true);
@@ -144,7 +149,7 @@ describe("ValidationService — config loading", () => {
 	});
 
 	test("reloadConfig with invalid JSON surfaces a config issue", async () => {
-		app.addFile(SCHEMA_PATH, {contents: "{not json"});
+		app.addFile(SCHEMA_PATH, { contents: "{not json" });
 		await service.reloadConfig();
 		const s = service.getState();
 		expect(s.schemaFileExists).toBe(true);
@@ -154,7 +159,7 @@ describe("ValidationService — config loading", () => {
 	});
 
 	test("reloadConfig from existing → missing clears state correctly", async () => {
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 		expect(service.hasUsableConfig()).toBe(true);
 
@@ -174,13 +179,13 @@ describe("ValidationService — single file validation", () => {
 	beforeEach(async () => {
 		app = new FakeApp();
 		service = makeService(app);
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 	});
 
 	test("validateFile reports issues for non-conforming notes", () => {
 		const file = app.addFile("notes/proj.md", {
-			frontmatter: {tags: ["project"]},
+			frontmatter: { tags: ["project"] },
 		});
 		service.validateFile(file);
 		const issues = service.getState().issuesByFile["notes/proj.md"];
@@ -191,7 +196,7 @@ describe("ValidationService — single file validation", () => {
 
 	test("validateFile yields no issues for conforming notes", () => {
 		const file = app.addFile("notes/ok.md", {
-			frontmatter: {tags: ["project"], status: "active", owner: "me"},
+			frontmatter: { tags: ["project"], status: "active", owner: "me" },
 		});
 		service.validateFile(file);
 		expect(service.getState().issuesByFile["notes/ok.md"]).toBeUndefined();
@@ -199,22 +204,25 @@ describe("ValidationService — single file validation", () => {
 
 	test("validateFile clears prior issues when the file becomes valid", () => {
 		const file = app.addFile("notes/proj.md", {
-			frontmatter: {tags: ["project"]},
+			frontmatter: { tags: ["project"] },
 		});
 		service.validateFile(file);
 		expect(service.getState().issuesByFile["notes/proj.md"]).toBeDefined();
 
-		(app as unknown as {files: Map<string, FakeFileEntry>}).files.set("notes/proj.md", {
-			file,
-			frontmatter: {tags: ["project"], status: "active", owner: "me"},
-			tagsInBody: [],
-		});
+		(app as unknown as { files: Map<string, FakeFileEntry> }).files.set(
+			"notes/proj.md",
+			{
+				file,
+				frontmatter: { tags: ["project"], status: "active", owner: "me" },
+				tagsInBody: [],
+			},
+		);
 		service.validateFile(file);
 		expect(service.getState().issuesByFile["notes/proj.md"]).toBeUndefined();
 	});
 
 	test("validateFile is a no-op for non-md files", () => {
-		const file = app.addFile("notes/img.png", {extension: "png"});
+		const file = app.addFile("notes/img.png", { extension: "png" });
 		service.validateFile(file);
 		expect(service.getState().issuesByFile).toEqual({});
 	});
@@ -222,7 +230,9 @@ describe("ValidationService — single file validation", () => {
 	test("validateFile is a no-op when no usable config", async () => {
 		const fresh = new FakeApp();
 		const freshService = makeService(fresh);
-		const file = fresh.addFile("notes/x.md", {frontmatter: {tags: ["project"]}});
+		const file = fresh.addFile("notes/x.md", {
+			frontmatter: { tags: ["project"] },
+		});
 		freshService.validateFile(file);
 		expect(freshService.getState().issuesByFile).toEqual({});
 	});
@@ -246,27 +256,31 @@ describe("ValidationService — full vault scan", () => {
 	beforeEach(async () => {
 		app = new FakeApp();
 		service = makeService(app);
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 	});
 
 	test("validateVault inspects every md file and aggregates issues", async () => {
-		app.addFile("a.md", {frontmatter: {tags: ["project"]}}); // bad — missing status, owner
-		app.addFile("b.md", {frontmatter: {tags: ["project"], status: "active", owner: "me"}}); // ok
-		app.addFile("c.md", {frontmatter: {type: "meeting"}}); // bad — missing date, attendees
-		app.addFile("d.md", {frontmatter: {}}); // matches no rule
-		app.addFile("e.md", {extension: "png"}); // not markdown — ignored
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } }); // bad — missing status, owner
+		app.addFile("b.md", {
+			frontmatter: { tags: ["project"], status: "active", owner: "me" },
+		}); // ok
+		app.addFile("c.md", { frontmatter: { type: "meeting" } }); // bad — missing date, attendees
+		app.addFile("d.md", { frontmatter: {} }); // matches no rule
+		app.addFile("e.md", { extension: "png" }); // not markdown — ignored
 
 		await service.validateVault();
 		const state = service.getState();
 		expect(Object.keys(state.issuesByFile).sort()).toEqual(["a.md", "c.md"]);
 		expect(state.lastRunAt).toBeDefined();
 		expect(state.isRunning).toBe(false);
-		expect(service.totalIssueCount()).toBe(state.issuesByFile["a.md"]!.length + state.issuesByFile["c.md"]!.length);
+		expect(service.totalIssueCount()).toBe(
+			state.issuesByFile["a.md"]!.length + state.issuesByFile["c.md"]!.length,
+		);
 	});
 
 	test("validateVault with no usable config clears any prior issues", async () => {
-		app.addFile("a.md", {frontmatter: {tags: ["project"]}});
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } });
 		await service.validateVault();
 		expect(service.totalIssueCount()).toBeGreaterThan(0);
 
@@ -277,9 +291,11 @@ describe("ValidationService — full vault scan", () => {
 	});
 
 	test("isRunning toggles around validateVault", async () => {
-		app.addFile("a.md", {frontmatter: {tags: ["project"]}});
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } });
 		const states: boolean[] = [];
-		const unsub = service.subscribe(() => states.push(service.getState().isRunning));
+		const unsub = service.subscribe(() =>
+			states.push(service.getState().isRunning),
+		);
 		await service.validateVault();
 		unsub();
 		expect(states).toContain(true);
@@ -287,7 +303,7 @@ describe("ValidationService — full vault scan", () => {
 	});
 
 	test("concurrent validateVault calls coalesce (no overlap)", async () => {
-		app.addFile("a.md", {frontmatter: {tags: ["project"]}});
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } });
 		const a = service.validateVault();
 		const b = service.validateVault();
 		await Promise.all([a, b]);
@@ -303,12 +319,14 @@ describe("ValidationService — file lifecycle", () => {
 	beforeEach(async () => {
 		app = new FakeApp();
 		service = makeService(app);
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 	});
 
 	test("removeFile drops issues for that path", () => {
-		const file = app.addFile("notes/proj.md", {frontmatter: {tags: ["project"]}});
+		const file = app.addFile("notes/proj.md", {
+			frontmatter: { tags: ["project"] },
+		});
 		service.validateFile(file);
 		expect(service.getState().issuesByFile["notes/proj.md"]).toBeDefined();
 		service.removeFile("notes/proj.md");
@@ -322,7 +340,7 @@ describe("ValidationService — file lifecycle", () => {
 	});
 
 	test("renameFile moves issues from old path to new path", () => {
-		const file = app.addFile("old.md", {frontmatter: {tags: ["project"]}});
+		const file = app.addFile("old.md", { frontmatter: { tags: ["project"] } });
 		service.validateFile(file);
 		expect(service.getState().issuesByFile["old.md"]).toBeDefined();
 
@@ -336,14 +354,17 @@ describe("ValidationService — file lifecycle", () => {
 	});
 
 	test("renameFile to a now-valid file just clears the old path", () => {
-		const file = app.addFile("old.md", {frontmatter: {tags: ["project"]}});
+		const file = app.addFile("old.md", { frontmatter: { tags: ["project"] } });
 		service.validateFile(file);
 		const renamed = app.renameFile("old.md", "new.md");
-		(app as unknown as {files: Map<string, FakeFileEntry>}).files.set("new.md", {
-			file: renamed,
-			frontmatter: {tags: ["project"], status: "active", owner: "me"},
-			tagsInBody: [],
-		});
+		(app as unknown as { files: Map<string, FakeFileEntry> }).files.set(
+			"new.md",
+			{
+				file: renamed,
+				frontmatter: { tags: ["project"], status: "active", owner: "me" },
+				tagsInBody: [],
+			},
+		);
 
 		service.renameFile("old.md", renamed);
 		const state = service.getState();
@@ -359,14 +380,14 @@ describe("ValidationService — subscriptions", () => {
 	beforeEach(async () => {
 		app = new FakeApp();
 		service = makeService(app);
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 	});
 
 	test("subscribe is invoked on state change", () => {
 		const listener = mock(() => {});
 		service.subscribe(listener);
-		const file = app.addFile("a.md", {frontmatter: {tags: ["project"]}});
+		const file = app.addFile("a.md", { frontmatter: { tags: ["project"] } });
 		service.validateFile(file);
 		expect(listener).toHaveBeenCalled();
 	});
@@ -375,7 +396,7 @@ describe("ValidationService — subscriptions", () => {
 		const listener = mock(() => {});
 		const unsub = service.subscribe(listener);
 		unsub();
-		const file = app.addFile("a.md", {frontmatter: {tags: ["project"]}});
+		const file = app.addFile("a.md", { frontmatter: { tags: ["project"] } });
 		service.validateFile(file);
 		expect(listener).not.toHaveBeenCalled();
 	});
@@ -385,7 +406,7 @@ describe("ValidationService — subscriptions", () => {
 		const b = mock(() => {});
 		service.subscribe(a);
 		service.subscribe(b);
-		const file = app.addFile("a.md", {frontmatter: {tags: ["project"]}});
+		const file = app.addFile("a.md", { frontmatter: { tags: ["project"] } });
 		service.validateFile(file);
 		expect(a).toHaveBeenCalled();
 		expect(b).toHaveBeenCalled();
@@ -399,24 +420,57 @@ describe("ValidationService — totals + flags", () => {
 	beforeEach(async () => {
 		app = new FakeApp();
 		service = makeService(app);
-		app.addFile(SCHEMA_PATH, {contents: EXAMPLE_SCHEMA_FILE_CONTENTS});
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
 		await service.reloadConfig();
 	});
 
 	test("totalIssueCount sums across all files", async () => {
-		app.addFile("a.md", {frontmatter: {tags: ["project"]}});
-		app.addFile("b.md", {frontmatter: {type: "meeting"}});
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } });
+		app.addFile("b.md", { frontmatter: { type: "meeting" } });
 		await service.validateVault();
 		expect(service.totalIssueCount()).toBeGreaterThanOrEqual(2);
 		expect(service.totalIssueCount()).toBe(
-			Object.values(service.getState().issuesByFile).reduce((acc, list) => acc + list.length, 0),
+			Object.values(service.getState().issuesByFile).reduce(
+				(acc, list) => acc + list.length,
+				0,
+			),
 		);
 	});
 
 	test("hasConfigErrors true after a config issue", async () => {
 		app.removeFile(SCHEMA_PATH);
-		app.addFile(SCHEMA_PATH, {contents: "{not json"});
+		app.addFile(SCHEMA_PATH, { contents: "{not json" });
 		await service.reloadConfig();
 		expect(service.hasConfigErrors()).toBe(true);
+	});
+});
+
+describe("ValidationService — refresh()", () => {
+	let app: FakeApp;
+	let service: ValidationService;
+
+	beforeEach(() => {
+		app = new FakeApp();
+		service = makeService(app);
+	});
+
+	test("refresh reloads config and validates the vault in one call", async () => {
+		app.addFile(SCHEMA_PATH, { contents: EXAMPLE_SCHEMA_FILE_CONTENTS });
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } }); // non-conforming
+		await service.refresh();
+		const state = service.getState();
+		expect(state.configLoaded).toBe(true);
+		expect(service.hasUsableConfig()).toBe(true);
+		expect(state.issuesByFile["a.md"]).toBeDefined();
+		expect(state.isRunning).toBe(false);
+	});
+
+	test("refresh with no schema clears issues and leaves config unloaded", async () => {
+		app.addFile("a.md", { frontmatter: { tags: ["project"] } });
+		await service.refresh();
+		const state = service.getState();
+		expect(state.schemaFileExists).toBe(false);
+		expect(state.configLoaded).toBe(false);
+		expect(state.issuesByFile).toEqual({});
 	});
 });

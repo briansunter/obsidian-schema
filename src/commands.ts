@@ -1,37 +1,46 @@
-import {MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf} from "obsidian";
-import {EXAMPLE_SCHEMA_FILE_CONTENTS} from "./schema-config";
-import type {ValidationService} from "./validation-service";
-import {SCHEMA_RESULTS_VIEW_TYPE} from "./views/schema-results-view";
+import {
+	MarkdownView,
+	Notice,
+	type Plugin,
+	TFile,
+	type WorkspaceLeaf,
+} from "obsidian";
+import { EXAMPLE_SCHEMA_FILE_CONTENTS } from "./schema-config";
+import type SchemaPlugin from "./main";
+import { SCHEMA_RESULTS_VIEW_TYPE } from "./views/schema-results-view";
 
 export interface CommandDeps {
-	plugin: Plugin;
-	service: ValidationService;
-	getSchemaPath: () => string;
+	plugin: SchemaPlugin;
 }
 
 export async function activateResultsView(plugin: Plugin): Promise<void> {
-	const {workspace} = plugin.app;
-	let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(SCHEMA_RESULTS_VIEW_TYPE)[0] ?? null;
+	const { workspace } = plugin.app;
+	let leaf: WorkspaceLeaf | null =
+		workspace.getLeavesOfType(SCHEMA_RESULTS_VIEW_TYPE)[0] ?? null;
 	if (!leaf) {
 		leaf = workspace.getRightLeaf(false);
 		if (!leaf) return;
-		await leaf.setViewState({type: SCHEMA_RESULTS_VIEW_TYPE, active: true});
+		await leaf.setViewState({ type: SCHEMA_RESULTS_VIEW_TYPE, active: true });
 	}
 	await workspace.revealLeaf(leaf);
 }
 
 export async function openSchemaFile(deps: CommandDeps): Promise<void> {
-	const path = deps.getSchemaPath();
+	const path = deps.plugin.settings.schemaPath;
 	const file = deps.plugin.app.vault.getAbstractFileByPath(path);
 	if (!(file instanceof TFile)) {
-		new Notice(`Schema file not found at "${path}". Use "Create example schema file" to start.`);
+		new Notice(
+			`Schema file not found at "${path}". Use "Create example schema file" to start.`,
+		);
 		return;
 	}
 	await deps.plugin.app.workspace.getLeaf(false).openFile(file);
 }
 
-export async function createExampleSchemaFile(deps: CommandDeps): Promise<void> {
-	const path = deps.getSchemaPath();
+export async function createExampleSchemaFile(
+	deps: CommandDeps,
+): Promise<void> {
+	const path = deps.plugin.settings.schemaPath;
 	const existing = deps.plugin.app.vault.getAbstractFileByPath(path);
 	if (existing instanceof TFile) {
 		new Notice(`Schema file already exists at "${path}".`);
@@ -39,9 +48,11 @@ export async function createExampleSchemaFile(deps: CommandDeps): Promise<void> 
 		return;
 	}
 	try {
-		const file = await deps.plugin.app.vault.create(path, EXAMPLE_SCHEMA_FILE_CONTENTS);
-		await deps.service.reloadConfig();
-		await deps.service.validateVault();
+		const file = await deps.plugin.app.vault.create(
+			path,
+			EXAMPLE_SCHEMA_FILE_CONTENTS,
+		);
+		await deps.plugin.service.refresh();
 		if (file instanceof TFile) {
 			await deps.plugin.app.workspace.getLeaf(false).openFile(file);
 		}
@@ -52,7 +63,8 @@ export async function createExampleSchemaFile(deps: CommandDeps): Promise<void> 
 }
 
 export function registerCommands(deps: CommandDeps): void {
-	const {plugin, service} = deps;
+	const { plugin } = deps;
+	const service = plugin.service;
 
 	plugin.addCommand({
 		id: "open-schema-results",
@@ -64,8 +76,7 @@ export function registerCommands(deps: CommandDeps): void {
 		id: "validate-vault",
 		name: "Validate vault",
 		callback: async () => {
-			await service.reloadConfig();
-			await service.validateVault();
+			await service.refresh();
 			void activateResultsView(plugin);
 		},
 	});

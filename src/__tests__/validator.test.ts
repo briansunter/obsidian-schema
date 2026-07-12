@@ -1,9 +1,13 @@
-import {describe, expect, test} from "bun:test";
-import {createAjv} from "../schema-config";
-import {validateNote, type CompiledRule} from "../validator";
-import type {NoteValidationData, SchemaRule} from "../types";
+import { describe, expect, test } from "bun:test";
+import { createAjv } from "../schema-config";
+import { validateNote, type CompiledRule } from "../validator";
+import type { NoteValidationData, SchemaRule } from "../types";
 
-const fileMeta = {path: "Note.md", basename: "Note", extension: "md" as const};
+const fileMeta = {
+	path: "Note.md",
+	basename: "Note",
+	extension: "md" as const,
+};
 
 function compile(rule: SchemaRule): CompiledRule {
 	const ajv = createAjv();
@@ -15,7 +19,7 @@ function compile(rule: SchemaRule): CompiledRule {
 }
 
 function makeData(
-	overrides: Partial<NoteValidationData> & {tags?: string[]},
+	overrides: Partial<NoteValidationData> & { tags?: string[] },
 ): NoteValidationData {
 	return {
 		tags: [],
@@ -31,13 +35,13 @@ describe("validateNote — selectors", () => {
 			name: "Project rule",
 			selector: {
 				type: "object",
-				properties: {tags: {type: "array", contains: {const: "project"}}},
+				properties: { tags: { type: "array", contains: { const: "project" } } },
 				required: ["tags"],
 			},
-			schema: {type: "object", required: ["status"]},
+			schema: { type: "object", required: ["status"] },
 		});
 		const matching = validateNote({
-			data: makeData({tags: ["project"]}),
+			data: makeData({ tags: ["project"] }),
 			rules: [rule],
 			filePath: "a.md",
 		});
@@ -51,13 +55,13 @@ describe("validateNote — selectors", () => {
 			name: "Project rule",
 			selector: {
 				type: "object",
-				properties: {tags: {type: "array", contains: {const: "project"}}},
+				properties: { tags: { type: "array", contains: { const: "project" } } },
 				required: ["tags"],
 			},
-			schema: {type: "object", required: ["status"]},
+			schema: { type: "object", required: ["status"] },
 		});
 		const result = validateNote({
-			data: makeData({tags: ["other"]}),
+			data: makeData({ tags: ["other"] }),
 			rules: [rule],
 			filePath: "b.md",
 		});
@@ -70,16 +74,24 @@ describe("validateNote — selectors", () => {
 			name: "Meeting rule",
 			selector: {
 				type: "object",
-				properties: {type: {const: "meeting"}},
+				properties: { type: { const: "meeting" } },
 				required: ["type"],
 			},
-			schema: {type: "object", required: ["date"]},
+			schema: { type: "object", required: ["date"] },
 		});
 		expect(
-			validateNote({data: makeData({type: "meeting"}), rules: [rule], filePath: "m.md"}),
+			validateNote({
+				data: makeData({ type: "meeting" }),
+				rules: [rule],
+				filePath: "m.md",
+			}),
 		).toHaveLength(1);
 		expect(
-			validateNote({data: makeData({type: "note"}), rules: [rule], filePath: "n.md"}),
+			validateNote({
+				data: makeData({ type: "note" }),
+				rules: [rule],
+				filePath: "n.md",
+			}),
 		).toHaveLength(0);
 	});
 
@@ -87,10 +99,10 @@ describe("validateNote — selectors", () => {
 		const rule = compile({
 			id: "all",
 			name: "All notes",
-			schema: {type: "object", required: ["title"]},
+			schema: { type: "object", required: ["title"] },
 		});
 		expect(
-			validateNote({data: makeData({}), rules: [rule], filePath: "x.md"}),
+			validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" }),
 		).toHaveLength(1);
 	});
 
@@ -104,23 +116,35 @@ describe("validateNote — selectors", () => {
 					tags: {
 						type: "array",
 						anyOf: [
-							{contains: {const: "show"}},
-							{contains: {const: "tv-show"}},
+							{ contains: { const: "show" } },
+							{ contains: { const: "tv-show" } },
 						],
 					},
 				},
 				required: ["tags"],
 			},
-			schema: {type: "object", required: ["title"]},
+			schema: { type: "object", required: ["title"] },
 		});
 		expect(
-			validateNote({data: makeData({tags: ["show"]}), rules: [rule], filePath: "a.md"}),
+			validateNote({
+				data: makeData({ tags: ["show"] }),
+				rules: [rule],
+				filePath: "a.md",
+			}),
 		).toHaveLength(1);
 		expect(
-			validateNote({data: makeData({tags: ["tv-show"]}), rules: [rule], filePath: "b.md"}),
+			validateNote({
+				data: makeData({ tags: ["tv-show"] }),
+				rules: [rule],
+				filePath: "b.md",
+			}),
 		).toHaveLength(1);
 		expect(
-			validateNote({data: makeData({tags: ["movie"]}), rules: [rule], filePath: "c.md"}),
+			validateNote({
+				data: makeData({ tags: ["movie"] }),
+				rules: [rule],
+				filePath: "c.md",
+			}),
 		).toHaveLength(0);
 	});
 
@@ -133,22 +157,22 @@ describe("validateNote — selectors", () => {
 				properties: {
 					$file: {
 						type: "object",
-						properties: {path: {type: "string", pattern: "^notes/blog/"}},
+						properties: { path: { type: "string", pattern: "^notes/blog/" } },
 						required: ["path"],
 					},
 				},
 				required: ["$file"],
 			},
-			schema: {type: "object", required: ["date"]},
+			schema: { type: "object", required: ["date"] },
 		});
 		const inFolder = validateNote({
-			data: makeData({$file: {...fileMeta, path: "notes/blog/post.md"}}),
+			data: makeData({ $file: { ...fileMeta, path: "notes/blog/post.md" } }),
 			rules: [rule],
 			filePath: "notes/blog/post.md",
 		});
 		expect(inFolder).toHaveLength(1);
 		const outOfFolder = validateNote({
-			data: makeData({$file: {...fileMeta, path: "notes/other/post.md"}}),
+			data: makeData({ $file: { ...fileMeta, path: "notes/other/post.md" } }),
 			rules: [rule],
 			filePath: "notes/other/post.md",
 		});
@@ -161,26 +185,26 @@ describe("validateNote — selectors", () => {
 			name: "Book",
 			selector: {
 				type: "object",
-				properties: {tags: {type: "array", contains: {const: "book"}}},
+				properties: { tags: { type: "array", contains: { const: "book" } } },
 				required: ["tags"],
 				not: {
 					properties: {
-						tags: {type: "array", contains: {const: "template"}},
+						tags: { type: "array", contains: { const: "template" } },
 					},
 				},
 			},
-			schema: {type: "object", required: ["author"]},
+			schema: { type: "object", required: ["author"] },
 		});
 		expect(
 			validateNote({
-				data: makeData({tags: ["book"]}),
+				data: makeData({ tags: ["book"] }),
 				rules: [rule],
 				filePath: "real.md",
 			}),
 		).toHaveLength(1);
 		expect(
 			validateNote({
-				data: makeData({tags: ["book", "template"]}),
+				data: makeData({ tags: ["book", "template"] }),
 				rules: [rule],
 				filePath: "tmpl.md",
 			}),
@@ -194,10 +218,10 @@ describe("validateNote — enabled flag", () => {
 			id: "r3",
 			name: "Disabled",
 			enabled: false,
-			schema: {type: "object", required: ["x"]},
+			schema: { type: "object", required: ["x"] },
 		});
 		expect(
-			validateNote({data: makeData({}), rules: [rule], filePath: "x.md"}),
+			validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" }),
 		).toHaveLength(0);
 	});
 
@@ -206,10 +230,10 @@ describe("validateNote — enabled flag", () => {
 			id: "r3",
 			name: "Enabled",
 			enabled: true,
-			schema: {type: "object", required: ["x"]},
+			schema: { type: "object", required: ["x"] },
 		});
 		expect(
-			validateNote({data: makeData({}), rules: [rule], filePath: "x.md"}),
+			validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" }),
 		).toHaveLength(1);
 	});
 
@@ -217,10 +241,10 @@ describe("validateNote — enabled flag", () => {
 		const rule = compile({
 			id: "r3",
 			name: "Default",
-			schema: {type: "object", required: ["x"]},
+			schema: { type: "object", required: ["x"] },
 		});
 		expect(
-			validateNote({data: makeData({}), rules: [rule], filePath: "x.md"}),
+			validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" }),
 		).toHaveLength(1);
 	});
 });
@@ -234,14 +258,14 @@ describe("validateNote — error reporting", () => {
 				type: "object",
 				required: ["status", "owner"],
 				properties: {
-					status: {type: "string", enum: ["planned", "active"]},
-					owner: {type: "string"},
-					due: {type: "string", format: "date"},
+					status: { type: "string", enum: ["planned", "active"] },
+					owner: { type: "string" },
+					due: { type: "string", format: "date" },
 				},
 			},
 		});
 		const issues = validateNote({
-			data: makeData({status: 123, due: "not-a-date"}),
+			data: makeData({ status: 123, due: "not-a-date" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -256,7 +280,7 @@ describe("validateNote — error reporting", () => {
 		const rule = compile({
 			id: "r5",
 			name: "Many required",
-			schema: {type: "object", required: ["a", "b", "c"]},
+			schema: { type: "object", required: ["a", "b", "c"] },
 		});
 		const issues = validateNote({
 			data: makeData({}),
@@ -270,7 +294,7 @@ describe("validateNote — error reporting", () => {
 		const rule = compile({
 			id: "rid",
 			name: "rname",
-			schema: {type: "object", required: ["x"]},
+			schema: { type: "object", required: ["x"] },
 		});
 		const issues = validateNote({
 			data: makeData({}),
@@ -289,10 +313,10 @@ describe("validateNote — error reporting", () => {
 		const rule = compile({
 			id: "ok",
 			name: "ok",
-			schema: {type: "object", required: ["title"]},
+			schema: { type: "object", required: ["title"] },
 		});
 		const issues = validateNote({
-			data: makeData({title: "hello"}),
+			data: makeData({ title: "hello" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -303,14 +327,18 @@ describe("validateNote — error reporting", () => {
 		const r1 = compile({
 			id: "r1",
 			name: "needs-a",
-			schema: {type: "object", required: ["a"]},
+			schema: { type: "object", required: ["a"] },
 		});
 		const r2 = compile({
 			id: "r2",
 			name: "needs-b",
-			schema: {type: "object", required: ["b"]},
+			schema: { type: "object", required: ["b"] },
 		});
-		const issues = validateNote({data: makeData({}), rules: [r1, r2], filePath: "x.md"});
+		const issues = validateNote({
+			data: makeData({}),
+			rules: [r1, r2],
+			filePath: "x.md",
+		});
 		expect(issues).toHaveLength(2);
 		expect(issues.map((i) => i.ruleId).sort()).toEqual(["r1", "r2"]);
 	});
@@ -321,13 +349,13 @@ describe("validateNote — error reporting", () => {
 			name: "scoped",
 			selector: {
 				type: "object",
-				properties: {tags: {type: "array", contains: {const: "x"}}},
+				properties: { tags: { type: "array", contains: { const: "x" } } },
 				required: ["tags"],
 			},
-			schema: {type: "object", required: ["never_checked"]},
+			schema: { type: "object", required: ["never_checked"] },
 		});
 		const issues = validateNote({
-			data: makeData({tags: ["other"]}),
+			data: makeData({ tags: ["other"] }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -340,9 +368,13 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", required: ["title"]},
+			schema: { type: "object", required: ["title"] },
 		});
-		const issues = validateNote({data: makeData({}), rules: [rule], filePath: "x.md"});
+		const issues = validateNote({
+			data: makeData({}),
+			rules: [rule],
+			filePath: "x.md",
+		});
 		expect(issues[0]?.message).toBe('must have required property "title"');
 	});
 
@@ -352,11 +384,11 @@ describe("validateNote — error message formatting", () => {
 			name: "r",
 			schema: {
 				type: "object",
-				properties: {status: {type: "string", enum: ["a", "b", "c"]}},
+				properties: { status: { type: "string", enum: ["a", "b", "c"] } },
 			},
 		});
 		const issues = validateNote({
-			data: makeData({status: "x"}),
+			data: makeData({ status: "x" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -367,24 +399,103 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {n: {type: "integer"}}},
+			schema: { type: "object", properties: { n: { type: "integer" } } },
 		});
 		const issues = validateNote({
-			data: makeData({n: "string"}),
+			data: makeData({ n: "string" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
 		expect(issues[0]?.message).toBe("must be integer");
 	});
 
+	test('"type" array → must be <a> or <b>', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: { n: { type: ["string", "null"] } },
+			},
+		});
+		const issues = validateNote({
+			data: makeData({ n: 123 }),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues.find((i) => i.keyword === "type")?.message).toBe(
+			"must be string or null",
+		);
+	});
+
+	test('"uniqueItems" → must only contain unique items', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: { arr: { type: "array", uniqueItems: true } },
+			},
+		});
+		const issues = validateNote({
+			data: makeData({ arr: [1, 1] }),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues.find((i) => i.keyword === "uniqueItems")?.message).toBe(
+			"must only contain unique items",
+		);
+	});
+
+	test('"minProperties" → must have at least <n> properties', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: { meta: { type: "object", minProperties: 2 } },
+			},
+		});
+		const issues = validateNote({
+			data: makeData({ meta: { a: 1 } }),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues.find((i) => i.keyword === "minProperties")?.message).toBe(
+			"must have at least 2 properties",
+		);
+	});
+
+	test('"maxProperties" → must have at most <n> properties', () => {
+		const rule = compile({
+			id: "r",
+			name: "r",
+			schema: {
+				type: "object",
+				properties: { meta: { type: "object", maxProperties: 1 } },
+			},
+		});
+		const issues = validateNote({
+			data: makeData({ meta: { a: 1, b: 2 } }),
+			rules: [rule],
+			filePath: "x.md",
+		});
+		expect(issues.find((i) => i.keyword === "maxProperties")?.message).toBe(
+			"must have at most 1 properties",
+		);
+	});
+
 	test('"format" → must match format "<format>"', () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {d: {type: "string", format: "date"}}},
+			schema: {
+				type: "object",
+				properties: { d: { type: "string", format: "date" } },
+			},
 		});
 		const issues = validateNote({
-			data: makeData({d: "nope"}),
+			data: makeData({ d: "nope" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -395,10 +506,13 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {s: {type: "string", minLength: 3}}},
+			schema: {
+				type: "object",
+				properties: { s: { type: "string", minLength: 3 } },
+			},
 		});
 		const issues = validateNote({
-			data: makeData({s: "ab"}),
+			data: makeData({ s: "ab" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -409,10 +523,13 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {s: {type: "string", maxLength: 3}}},
+			schema: {
+				type: "object",
+				properties: { s: { type: "string", maxLength: 3 } },
+			},
 		});
 		const issues = validateNote({
-			data: makeData({s: "abcd"}),
+			data: makeData({ s: "abcd" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -423,10 +540,13 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {n: {type: "integer", minimum: 1}}},
+			schema: {
+				type: "object",
+				properties: { n: { type: "integer", minimum: 1 } },
+			},
 		});
 		const issues = validateNote({
-			data: makeData({n: 0}),
+			data: makeData({ n: 0 }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -437,10 +557,13 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {n: {type: "integer", maximum: 10}}},
+			schema: {
+				type: "object",
+				properties: { n: { type: "integer", maximum: 10 } },
+			},
 		});
 		const issues = validateNote({
-			data: makeData({n: 11}),
+			data: makeData({ n: 11 }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -453,11 +576,11 @@ describe("validateNote — error message formatting", () => {
 			name: "r",
 			schema: {
 				type: "object",
-				properties: {arr: {type: "array", minItems: 2}},
+				properties: { arr: { type: "array", minItems: 2 } },
 			},
 		});
 		const issues = validateNote({
-			data: makeData({arr: [1]}),
+			data: makeData({ arr: [1] }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -470,11 +593,11 @@ describe("validateNote — error message formatting", () => {
 			name: "r",
 			schema: {
 				type: "object",
-				properties: {arr: {type: "array", maxItems: 1}},
+				properties: { arr: { type: "array", maxItems: 1 } },
 			},
 		});
 		const issues = validateNote({
-			data: makeData({arr: [1, 2]}),
+			data: makeData({ arr: [1, 2] }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -485,10 +608,13 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {s: {type: "string", pattern: "^a"}}},
+			schema: {
+				type: "object",
+				properties: { s: { type: "string", pattern: "^a" } },
+			},
 		});
 		const issues = validateNote({
-			data: makeData({s: "b"}),
+			data: makeData({ s: "b" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -502,15 +628,15 @@ describe("validateNote — error message formatting", () => {
 			schema: {
 				type: "object",
 				properties: {
-					a: {type: "string"},
-					tags: {type: "array"},
-					$file: {type: "object"},
+					a: { type: "string" },
+					tags: { type: "array" },
+					$file: { type: "object" },
 				},
 				additionalProperties: false,
 			},
 		});
 		const issues = validateNote({
-			data: makeData({a: "x", extra: 1}),
+			data: makeData({ a: "x", extra: 1 }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -522,10 +648,10 @@ describe("validateNote — error message formatting", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {flag: {const: "yes"}}},
+			schema: { type: "object", properties: { flag: { const: "yes" } } },
 		});
 		const issues = validateNote({
-			data: makeData({flag: "no"}),
+			data: makeData({ flag: "no" }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -538,11 +664,11 @@ describe("validateNote — error message formatting", () => {
 			name: "r",
 			schema: {
 				type: "object",
-				properties: {arr: {type: "array", contains: {const: "needle"}}},
+				properties: { arr: { type: "array", contains: { const: "needle" } } },
 			},
 		});
 		const issues = validateNote({
-			data: makeData({arr: ["a", "b"]}),
+			data: makeData({ arr: ["a", "b"] }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -556,11 +682,11 @@ describe("validateNote — error message formatting", () => {
 			name: "r",
 			schema: {
 				type: "object",
-				properties: {n: {type: "integer", multipleOf: 5}},
+				properties: { n: { type: "integer", multipleOf: 5 } },
 			},
 		});
 		const issues = validateNote({
-			data: makeData({n: 3}),
+			data: makeData({ n: 3 }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -575,9 +701,13 @@ describe("validateNote — instancePath labelling", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", required: ["title"]},
+			schema: { type: "object", required: ["title"] },
 		});
-		const issues = validateNote({data: makeData({}), rules: [rule], filePath: "x.md"});
+		const issues = validateNote({
+			data: makeData({}),
+			rules: [rule],
+			filePath: "x.md",
+		});
 		expect(issues[0]?.instancePath).toBe("note");
 	});
 
@@ -585,10 +715,10 @@ describe("validateNote — instancePath labelling", () => {
 		const rule = compile({
 			id: "r",
 			name: "r",
-			schema: {type: "object", properties: {title: {type: "string"}}},
+			schema: { type: "object", properties: { title: { type: "string" } } },
 		});
 		const issues = validateNote({
-			data: makeData({title: 123}),
+			data: makeData({ title: 123 }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -604,13 +734,13 @@ describe("validateNote — instancePath labelling", () => {
 				properties: {
 					meta: {
 						type: "object",
-						properties: {confidence: {type: "number"}},
+						properties: { confidence: { type: "number" } },
 					},
 				},
 			},
 		});
 		const issues = validateNote({
-			data: makeData({meta: {confidence: "high"}}),
+			data: makeData({ meta: { confidence: "high" } }),
 			rules: [rule],
 			filePath: "x.md",
 		});
@@ -621,7 +751,7 @@ describe("validateNote — instancePath labelling", () => {
 describe("validateNote — empty rules", () => {
 	test("empty rules array yields no issues", () => {
 		expect(
-			validateNote({data: makeData({}), rules: [], filePath: "x.md"}),
+			validateNote({ data: makeData({}), rules: [], filePath: "x.md" }),
 		).toEqual([]);
 	});
 });

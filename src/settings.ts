@@ -1,6 +1,6 @@
-import {App, PluginSettingTab, Setting, TFile, debounce} from "obsidian";
+import { type App, PluginSettingTab, Setting, TFile, debounce } from "obsidian";
 import type SchemaPlugin from "./main";
-import {createExampleSchemaFile, openSchemaFile} from "./commands";
+import { createExampleSchemaFile, openSchemaFile } from "./commands";
 
 export interface SchemaPluginSettings {
 	schemaPath: string;
@@ -25,14 +25,15 @@ export class SchemaSettingTab extends PluginSettingTab {
 	}
 
 	display(): void {
-		const {containerEl} = this;
+		const { containerEl } = this;
 		containerEl.empty();
 
 		// debounce the expensive reload+validate so rapid keystrokes don't trigger repeated full-vault scans
-		const debouncedReloadAndValidate = debounce(async () => {
-			await this.plugin.service.reloadConfig();
-			await this.plugin.service.validateVault();
-		}, 600, true);
+		const debouncedReloadAndValidate = debounce(
+			() => void this.plugin.service.refresh(),
+			600,
+			true,
+		);
 
 		new Setting(containerEl)
 			.setName("Schema file path")
@@ -42,7 +43,8 @@ export class SchemaSettingTab extends PluginSettingTab {
 					.setPlaceholder("Path to schema file")
 					.setValue(this.plugin.settings.schemaPath)
 					.onChange(async (value) => {
-						this.plugin.settings.schemaPath = value.trim() || "note-schema.json";
+						this.plugin.settings.schemaPath =
+							value.trim() || "note-schema.json";
 						await this.plugin.saveSettings();
 						debouncedReloadAndValidate();
 					}),
@@ -85,7 +87,9 @@ export class SchemaSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		const schemaFile = this.app.vault.getAbstractFileByPath(this.plugin.settings.schemaPath);
+		const schemaFile = this.app.vault.getAbstractFileByPath(
+			this.plugin.settings.schemaPath,
+		);
 		const exists = schemaFile instanceof TFile;
 
 		new Setting(containerEl)
@@ -98,8 +102,6 @@ export class SchemaSettingTab extends PluginSettingTab {
 					.onClick(() =>
 						openSchemaFile({
 							plugin: this.plugin,
-							service: this.plugin.service,
-							getSchemaPath: () => this.plugin.settings.schemaPath,
 						}),
 					),
 			)
@@ -110,8 +112,6 @@ export class SchemaSettingTab extends PluginSettingTab {
 					.onClick(async () => {
 						await createExampleSchemaFile({
 							plugin: this.plugin,
-							service: this.plugin.service,
-							getSchemaPath: () => this.plugin.settings.schemaPath,
 						});
 						this.display();
 					}),
@@ -125,8 +125,7 @@ export class SchemaSettingTab extends PluginSettingTab {
 					.setButtonText("Validate vault")
 					.setCta()
 					.onClick(async () => {
-						await this.plugin.service.reloadConfig();
-						await this.plugin.service.validateVault();
+						await this.plugin.service.refresh();
 					}),
 			);
 	}
