@@ -1,11 +1,22 @@
-import { ItemView, Notice, TFile, type WorkspaceLeaf, setIcon } from "obsidian";
+import {
+	ItemView,
+	MarkdownView,
+	Notice,
+	TFile,
+	type WorkspaceLeaf,
+	setIcon,
+} from "obsidian";
 import type { ValidationService } from "../validation-service";
 import type { ConfigIssue, ValidationIssue } from "../types";
 
 export const SCHEMA_RESULTS_VIEW_TYPE = "note-schema-results";
 
+type Scope = "current" | "vault";
+
 export class SchemaResultsView extends ItemView {
 	private unsubscribe: (() => void) | null = null;
+	private viewScope: Scope = "vault";
+	private lastFilePath: string | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -34,11 +45,29 @@ export class SchemaResultsView extends ItemView {
 	async onOpen(): Promise<void> {
 		this.render();
 		this.unsubscribe = this.service.subscribe(() => this.render());
+		this.registerEvent(
+			this.app.workspace.on("active-leaf-change", () => {
+				if (this.viewScope === "current") {
+					const current =
+						this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path ??
+						null;
+					if (current) this.lastFilePath = current;
+					this.render();
+				}
+			}),
+		);
 	}
 
 	async onClose(): Promise<void> {
 		this.unsubscribe?.();
 		this.unsubscribe = null;
+	}
+
+	private currentFilePath(): string | null {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const path = view?.file?.path ?? null;
+		if (path) this.lastFilePath = path;
+		return path ?? this.lastFilePath;
 	}
 
 	private render() {
@@ -59,7 +88,21 @@ export class SchemaResultsView extends ItemView {
 			return;
 		}
 
-		const fileEntries = Object.entries(state.issuesByFile);
+		let fileEntries: [string, ValidationIssue[]][];
+
+		if (this.viewScope === "current") {
+			const current = this.currentFilePath();
+			if (!current) {
+				const empty = root.createDiv({ cls: "note-schema-empty" });
+				empty.setText("No active note.");
+				return;
+			}
+			const issues = state.issuesByFile[current];
+			fileEntries = issues ? [[current, issues]] : [];
+		} else {
+			fileEntries = Object.entries(state.issuesByFile);
+		}
+
 		if (fileEntries.length === 0 && state.configIssues.length === 0) {
 			const empty = root.createDiv({ cls: "note-schema-empty" });
 			empty.setText(
@@ -80,16 +123,43 @@ export class SchemaResultsView extends ItemView {
 		const title = toolbar.createSpan({ cls: "note-schema-title" });
 		title.setText("Schema results");
 
-		const count = this.service.totalIssueCount();
-		const configErrors = this.service.hasConfigErrors();
+		// Scope toggle
+		const toggle = toolbar.createDiv({ cls: "note-schema-scope-toggle" });
+		const currentBtn = toggle.createEl("button", {
+			cls: `note-schema-scope-btn ${this.viewScope === "current" ? "note-schema-scope-btn--active" : ""}`,
+			text: "Current",
+		});
+		currentBtn.addEventListener("click", () => {
+			this.viewScope = "current";
+			this.render();
+		});
+		const vaultBtn = toggle.createEl("button", {
+			cls: `note-schema-scope-btn ${this.viewScope === "vault" ? "note-schema-scope-btn--active" : ""}`,
+			text: "Vault",
+		});
+		vaultBtn.addEventListener("click", () => {
+			this.viewScope = "vault";
+			this.render();
+		});
+
 		const state = this.service.getState();
 		const summary = toolbar.createSpan({ cls: "note-schema-summary" });
 		if (state.isRunning) {
 			summary.setText("Validating…");
-		} else if (configErrors) {
+		} else if (this.service.hasConfigErrors()) {
 			summary.setText("Config error");
 			summary.addClass("note-schema-summary--error");
 		} else {
+			let count: number;
+			if (this.viewScope === "current") {
+				const current = this.currentFilePath();
+				count =
+					current && state.issuesByFile[current]
+						? state.issuesByFile[current].length
+						: 0;
+			} else {
+				count = this.service.totalIssueCount();
+			}
 			summary.setText(`${count} ${count === 1 ? "issue" : "issues"}`);
 			if (state.lastRunAt) {
 				const time = new Date(state.lastRunAt).toLocaleTimeString(undefined, {

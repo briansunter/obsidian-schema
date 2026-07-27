@@ -157,3 +157,29 @@
 .note-schema-status {
 	cursor: pointer;
 }
+
+.note-schema-scope-toggle {
+	display: inline-flex;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	overflow: hidden;
+	margin-right: auto;
+}
+
+.note-schema-scope-btn {
+	background: transparent;
+	border: none;
+	color: var(--text-muted);
+	cursor: pointer;
+	padding: 0.15rem 0.5rem;
+	font-size: var(--font-ui-small);
+}
+
+.note-schema-scope-btn--active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.note-schema-scope-btn:not(.note-schema-scope-btn--active):hover {
+	background: var(--background-modifier-hover);
+}
