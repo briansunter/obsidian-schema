@@ -25,6 +25,24 @@ export interface NoteValidationData {
 	$file: NoteFileMeta;
 }
 
+export type NoteOutcomeKind = 'pending'|'unmatched'|'valid'|'invalid'|'error';
+
+export interface NoteOutcome {
+	kind: NoteOutcomeKind;
+	checkedAt?: number;
+	matchedRuleIds?: string[];
+	message?: string;
+	reason?: 'metadata'|'not-scanned';
+	configGeneration?: number;
+	noteRevision?: number;
+}
+
+export interface NoteResult {
+	configGeneration: number;
+	noteRevision: number;
+	outcome: NoteOutcome;
+}
+
 export interface ValidationIssue {
 	filePath: string;
 	ruleId: string;
@@ -32,6 +50,9 @@ export interface ValidationIssue {
 	instancePath: string;
 	message: string;
 	keyword: string;
+	jsonPointer?: string;
+	schemaPath?: string;
+	params?: Record<string,unknown>;
 }
 
 export interface ConfigIssue {
@@ -46,4 +67,12 @@ export interface ValidationState {
 	schemaFileExists: boolean;
 	lastRunAt?: number;
 	isRunning: boolean;
+	noteOutcomes?: Record<string, NoteOutcome>;
+	fileErrors?: Record<string,string>;
+	pendingFiles?: string[];
+	lastRunStatus?: 'ok'|'partial'|'failed'|'not-run';
+	lastCompletedGeneration?: number;
+	configGeneration?: number;
+	configStatus?: 'missing'|'loading'|'ready'|'invalid'|'error';
+	startupValidation?: 'enabled'|'disabled'|'completed';
 }

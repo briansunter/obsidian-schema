@@ -3,11 +3,12 @@ import {
 	MarkdownView,
 	Notice,
 	TFile,
+	type TAbstractFile,
 	type WorkspaceLeaf,
 	setIcon,
 } from "obsidian";
 import type { ValidationService } from "../validation-service";
-import type { ConfigIssue, ValidationIssue } from "../types";
+import type { ConfigIssue, ValidationIssue, ValidationState } from "../types";
 
 export const SCHEMA_RESULTS_VIEW_TYPE = "note-schema-results";
 
@@ -43,16 +44,41 @@ export class SchemaResultsView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
+		// Seed remembered path from the currently active note (if any).
+		const initial =
+			this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path ??
+			null;
+		if (initial) this.lastFilePath = initial;
 		this.render();
 		this.unsubscribe = this.service.subscribe(() => this.render());
+		// Leaf changes (including focus moving to sidebar) must not clear the
+		// remembered note — keep note selection separate from sidebar focus.
 		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", () => {
-				if (this.viewScope === "current") {
-					const current =
-						this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path ??
-						null;
-					if (current) this.lastFilePath = current;
-					this.render();
+				this.updateCurrentFile();
+			}),
+		);
+		// Same-leaf navigation does not fire active-leaf-change, so follow
+		// file-open as well.
+		this.registerEvent(
+			this.app.workspace.on("file-open", () => {
+				this.updateCurrentFile();
+			}),
+		);
+		// Reconcile remembered path on rename/delete.
+		this.registerEvent(
+			this.app.vault.on("rename", (file: TAbstractFile, oldPath: string) => {
+				if (this.lastFilePath === oldPath) {
+					this.lastFilePath = file?.path ?? null;
+					if (this.viewScope === "current") this.render();
+				}
+			}),
+		);
+		this.registerEvent(
+			this.app.vault.on("delete", (file: TAbstractFile) => {
+				if (file?.path === this.lastFilePath) {
+					this.lastFilePath = null;
+					if (this.viewScope === "current") this.render();
 				}
 			}),
 		);
@@ -63,6 +89,19 @@ export class SchemaResultsView extends ItemView {
 		this.unsubscribe = null;
 	}
 
+	/**
+	 * Read the active Markdown file, remember it when non-null, and re-render
+	 * the current scope. A null active file (e.g. sidebar focus) leaves
+	 * `lastFilePath` untouched so the current-note view stays stable.
+	 */
+	private updateCurrentFile(): void {
+		const current =
+			this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path ??
+			null;
+		if (current) this.lastFilePath = current;
+		if (this.viewScope === "current") this.render();
+	}
+
 	private currentFilePath(): string | null {
 		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 		const path = view?.file?.path ?? null;
@@ -71,6 +110,11 @@ export class SchemaResultsView extends ItemView {
 	}
 
 	private render() {
+		// Preserve toolbar focus across re-renders (root.empty() drops nodes).
+		const active = document.activeElement as HTMLElement | null;
+		const focusAriaLabel = active?.getAttribute?.("aria-label") ?? null;
+		const focusId = active?.id ?? null;
+
 		const root = this.containerEl.children[1] ?? this.containerEl;
 		root.empty();
 		root.addClass("note-schema-view");
@@ -79,31 +123,105 @@ export class SchemaResultsView extends ItemView {
 
 		const state = this.service.getState();
 
-		if (state.configIssues.length > 0) {
-			this.renderConfigErrors(root, state.configIssues);
-		}
-
 		if (!state.schemaFileExists) {
 			this.renderEmptySetup(root);
+			this.restoreFocus(root, focusAriaLabel, focusId);
 			return;
 		}
 
-		let fileEntries: [string, ValidationIssue[]][];
-
-		if (this.viewScope === "current") {
-			const current = this.currentFilePath();
-			if (!current) {
-				const empty = root.createDiv({ cls: "note-schema-empty" });
-				empty.setText("No active note.");
-				return;
-			}
-			const issues = state.issuesByFile[current];
-			fileEntries = issues ? [[current, issues]] : [];
-		} else {
-			fileEntries = Object.entries(state.issuesByFile);
+		const configStatus = state.configStatus;
+		const hasConfigStatusError =
+			configStatus === "error" || configStatus === "invalid";
+		if (hasConfigStatusError || state.configIssues.length > 0) {
+			this.renderConfigErrors(root, state.configIssues);
 		}
 
-		if (fileEntries.length === 0 && state.configIssues.length === 0) {
+		if (this.viewScope === "current") {
+			this.renderCurrentScope(root, state);
+		} else {
+			this.renderVaultScope(root, state);
+		}
+		this.restoreFocus(root, focusAriaLabel, focusId);
+	}
+
+	private restoreFocus(
+		root: Element,
+		ariaLabel: string | null,
+		id: string | null,
+	): void {
+		try {
+			let target: Element | null = null;
+			if (id) {
+				// IDs are unique document-wide; prefer them when present.
+				target =
+					root.querySelector(`#${CSS.escape(id)}`) ??
+					document.querySelector(`#${CSS.escape(id)}`);
+			}
+			if (!target && ariaLabel) {
+				target = root.querySelector(`[aria-label="${CSS.escape(ariaLabel)}"]`);
+			}
+			if (target instanceof HTMLElement) target.focus();
+		} catch {
+			// Focus restore is best-effort; never break rendering.
+		}
+	}
+
+	private renderCurrentScope(root: Element, state: ValidationState) {
+		const current = this.currentFilePath();
+		if (!current) {
+			const empty = root.createDiv({ cls: "note-schema-empty" });
+			empty.setText("No active note.");
+			return;
+		}
+		if (state.isRunning) {
+			const empty = root.createDiv({ cls: "note-schema-empty" });
+			empty.setText("Validating…");
+			return;
+		}
+		const pending = state.pendingFiles ?? [];
+		if (pending.includes(current)) {
+			const empty = root.createDiv({ cls: "note-schema-empty" });
+			empty.setText("Waiting for metadata…");
+			return;
+		}
+		const fileError = state.fileErrors?.[current];
+		if (fileError) {
+			this.renderFileError(root, current, fileError);
+			return;
+		}
+		const issues = state.issuesByFile[current] ?? [];
+		if (issues.length > 0) {
+			this.renderFileGroup(root, current, issues);
+			return;
+		}
+		const outcome = state.noteOutcomes?.[current];
+		const empty = root.createDiv({ cls: "note-schema-empty" });
+		if (!outcome || outcome.kind === "unmatched") {
+			empty.setText("No rules matched this note.");
+		} else if (outcome.kind === "pending") {
+			empty.setText("Waiting for metadata…");
+		} else if (outcome.kind === "error") {
+			empty.setText(outcome.message ?? "Error validating note.");
+		} else {
+			// 'valid' (and 'invalid' with no issues as a fallback).
+			empty.setText("No schema issues found.");
+		}
+	}
+
+	private renderVaultScope(root: Element, state: ValidationState) {
+		const fileEntries: [string, ValidationIssue[]][] = Object.entries(
+			state.issuesByFile,
+		);
+		const pending = state.pendingFiles ?? [];
+		const fileErrors = state.fileErrors ?? {};
+		const errorPaths = Object.keys(fileErrors);
+
+		if (
+			fileEntries.length === 0 &&
+			pending.length === 0 &&
+			errorPaths.length === 0 &&
+			state.configIssues.length === 0
+		) {
 			const empty = root.createDiv({ cls: "note-schema-empty" });
 			empty.setText(
 				state.isRunning ? "Validating…" : "No schema issues found.",
@@ -114,6 +232,18 @@ export class SchemaResultsView extends ItemView {
 		fileEntries.sort(([a], [b]) => a.localeCompare(b));
 		for (const [path, issues] of fileEntries) {
 			this.renderFileGroup(root, path, issues);
+		}
+		// Surface pending/error files that have no issues yet so the vault
+		// scope reflects per-scope pending/error counts.
+		const issuePaths = new Set(fileEntries.map(([p]) => p));
+		for (const path of [...pending].sort()) {
+			if (issuePaths.has(path) || fileErrors[path]) continue;
+			const empty = root.createDiv({ cls: "note-schema-empty" });
+			empty.setText(`${path}: Waiting for metadata…`);
+		}
+		for (const path of [...errorPaths].sort()) {
+			if (issuePaths.has(path)) continue;
+			this.renderFileError(root, path, fileErrors[path] as string);
 		}
 	}
 
@@ -129,14 +259,30 @@ export class SchemaResultsView extends ItemView {
 			cls: `note-schema-scope-btn ${this.viewScope === "current" ? "note-schema-scope-btn--active" : ""}`,
 			text: "Current",
 		});
+		currentBtn.setAttr(
+			"aria-pressed",
+			this.viewScope === "current" ? "true" : "false",
+		);
+		currentBtn.setAttr("aria-label", "Show current note");
 		currentBtn.addEventListener("click", () => {
 			this.viewScope = "current";
+			// Refresh remembered path before rendering so switching scopes
+			// picks up the latest active note.
+			const current =
+				this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path ??
+				null;
+			if (current) this.lastFilePath = current;
 			this.render();
 		});
 		const vaultBtn = toggle.createEl("button", {
 			cls: `note-schema-scope-btn ${this.viewScope === "vault" ? "note-schema-scope-btn--active" : ""}`,
 			text: "Vault",
 		});
+		vaultBtn.setAttr(
+			"aria-pressed",
+			this.viewScope === "vault" ? "true" : "false",
+		);
+		vaultBtn.setAttr("aria-label", "Show vault results");
 		vaultBtn.addEventListener("click", () => {
 			this.viewScope = "vault";
 			this.render();
@@ -144,23 +290,47 @@ export class SchemaResultsView extends ItemView {
 
 		const state = this.service.getState();
 		const summary = toolbar.createSpan({ cls: "note-schema-summary" });
+		summary.setAttr("role", "status");
 		if (state.isRunning) {
 			summary.setText("Validating…");
 		} else if (this.service.hasConfigErrors()) {
 			summary.setText("Config error");
 			summary.addClass("note-schema-summary--error");
-		} else {
-			let count: number;
-			if (this.viewScope === "current") {
-				const current = this.currentFilePath();
-				count =
+		} else if (this.viewScope === "current") {
+			const current = this.currentFilePath();
+			const pending = state.pendingFiles ?? [];
+			const fileError = current ? state.fileErrors?.[current] : undefined;
+			if (current && pending.includes(current)) {
+				summary.setText("Waiting…");
+			} else if (fileError) {
+				summary.setText("Error");
+				summary.addClass("note-schema-summary--error");
+			} else {
+				const count =
 					current && state.issuesByFile[current]
 						? state.issuesByFile[current].length
 						: 0;
-			} else {
-				count = this.service.totalIssueCount();
+				// Distinguish "no matching rules" from "valid" in the body;
+				// the toolbar keeps a stable count.
+				summary.setText(`${count} ${count === 1 ? "issue" : "issues"}`);
+				if (state.lastRunAt) {
+					const time = new Date(state.lastRunAt).toLocaleTimeString(undefined, {
+						hour: "2-digit",
+						minute: "2-digit",
+					});
+					const lastRun = toolbar.createSpan({ cls: "note-schema-last-run" });
+					lastRun.setText(`· checked ${time}`);
+				}
 			}
-			summary.setText(`${count} ${count === 1 ? "issue" : "issues"}`);
+		} else {
+			const count = this.service.totalIssueCount();
+			const pendingCount = (state.pendingFiles ?? []).length;
+			const errorCount = Object.keys(state.fileErrors ?? {}).length;
+			let text = `${count} ${count === 1 ? "issue" : "issues"}`;
+			if (pendingCount > 0) text += ` · ${pendingCount} pending`;
+			if (errorCount > 0)
+				text += ` · ${errorCount} ${errorCount === 1 ? "error" : "errors"}`;
+			summary.setText(text);
 			if (state.lastRunAt) {
 				const time = new Date(state.lastRunAt).toLocaleTimeString(undefined, {
 					hour: "2-digit",
@@ -184,6 +354,15 @@ export class SchemaResultsView extends ItemView {
 		setIcon(openSchema, "file-cog");
 		openSchema.setAttr("aria-label", "Open schema file");
 		openSchema.addEventListener("click", () => this.callbacks.onOpenSchema());
+	}
+
+	private renderFileError(root: Element, path: string, message: string) {
+		const block = root.createDiv({ cls: "note-schema-config-error" });
+		block.createEl("h4", { text: this.basename(path) });
+		const pathEl = block.createEl("p", { cls: "note-schema-file-path" });
+		pathEl.setText(path);
+		const msg = block.createEl("p");
+		msg.setText(message);
 	}
 
 	private renderConfigErrors(root: Element, issues: ConfigIssue[]) {

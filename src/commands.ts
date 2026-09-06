@@ -13,6 +13,12 @@ export interface CommandDeps {
 	plugin: SchemaPlugin;
 }
 
+function reportCommandError(what: string, err: unknown): void {
+	const msg = err instanceof Error ? err.message : String(err);
+	console.error(`note-schema: ${what} failed: ${msg}`);
+	new Notice(`${what} failed: ${msg}`);
+}
+
 export async function activateResultsView(plugin: Plugin): Promise<void> {
 	const { workspace } = plugin.app;
 	let leaf: WorkspaceLeaf | null =
@@ -34,7 +40,11 @@ export async function openSchemaFile(deps: CommandDeps): Promise<void> {
 		);
 		return;
 	}
-	await deps.plugin.app.workspace.getLeaf(false).openFile(file);
+	try {
+		await deps.plugin.app.workspace.getLeaf(false).openFile(file);
+	} catch (err) {
+		reportCommandError("Open schema file", err);
+	}
 }
 
 export async function createExampleSchemaFile(
@@ -44,7 +54,11 @@ export async function createExampleSchemaFile(
 	const existing = deps.plugin.app.vault.getAbstractFileByPath(path);
 	if (existing instanceof TFile) {
 		new Notice(`Schema file already exists at "${path}".`);
-		await deps.plugin.app.workspace.getLeaf(false).openFile(existing);
+		try {
+			await deps.plugin.app.workspace.getLeaf(false).openFile(existing);
+		} catch (err) {
+			reportCommandError("Open schema file", err);
+		}
 		return;
 	}
 	try {
@@ -58,6 +72,7 @@ export async function createExampleSchemaFile(
 		}
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
+		console.error(`note-schema: Create example schema file failed: ${msg}`);
 		new Notice(`Could not create schema file: ${msg}`);
 	}
 }
@@ -69,28 +84,44 @@ export function registerCommands(deps: CommandDeps): void {
 	plugin.addCommand({
 		id: "open-schema-results",
 		name: "Open schema results",
-		callback: () => void activateResultsView(plugin),
+		callback: () => {
+			activateResultsView(plugin).catch((err) =>
+				reportCommandError("Open schema results", err),
+			);
+		},
 	});
 
 	plugin.addCommand({
 		id: "validate-vault",
 		name: "Validate vault",
 		callback: async () => {
-			await service.refresh();
-			void activateResultsView(plugin);
+			try {
+				await service.refresh();
+				await activateResultsView(plugin);
+			} catch (err) {
+				reportCommandError("Validate vault", err);
+			}
 		},
 	});
 
 	plugin.addCommand({
 		id: "open-schema-file",
 		name: "Open schema file",
-		callback: () => void openSchemaFile(deps),
+		callback: () => {
+			openSchemaFile(deps).catch((err) =>
+				reportCommandError("Open schema file", err),
+			);
+		},
 	});
 
 	plugin.addCommand({
 		id: "create-example-schema-file",
 		name: "Create example schema file",
-		callback: () => void createExampleSchemaFile(deps),
+		callback: () => {
+			createExampleSchemaFile(deps).catch((err) =>
+				reportCommandError("Create example schema file", err),
+			);
+		},
 	});
 
 	plugin.addCommand({
@@ -101,16 +132,24 @@ export function registerCommands(deps: CommandDeps): void {
 			const file = view?.file;
 			if (!(file instanceof TFile) || file.extension !== "md") return false;
 			if (checking) return true;
+			if (file.path === plugin.settings.schemaPath) {
+				new Notice("Schema file itself is not validated");
+				return true;
+			}
 			void (async () => {
-				if (!service.hasUsableConfig()) await service.reloadConfig();
-				if (!service.hasUsableConfig()) {
-					new Notice(
-						"No usable schema config found — check the results view for details.",
-					);
-				} else {
-					service.validateFile(file);
+				try {
+					if (!service.hasUsableConfig()) await service.reloadConfig();
+					if (!service.hasUsableConfig()) {
+						new Notice(
+							"No usable schema config found — check the results view for details.",
+						);
+					} else {
+						service.validateFile(file);
+					}
+					await activateResultsView(plugin);
+				} catch (err) {
+					reportCommandError("Validate current note", err);
 				}
-				void activateResultsView(plugin);
 			})();
 			return true;
 		},

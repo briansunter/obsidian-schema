@@ -214,15 +214,43 @@ describe("validateNote — selectors", () => {
 
 describe("validateNote — enabled flag", () => {
 	test("disabled rule with enabled: false is skipped (selector not run)", () => {
-		const rule = compile({
-			id: "r3",
-			name: "Disabled",
-			enabled: false,
-			schema: { type: "object", required: ["x"] },
+		let selectorCalls = 0;
+		let schemaCalls = 0;
+		const ajv = createAjv();
+		const selector = ajv.compile({
+			type: "object",
+			properties: { tags: { type: "array", contains: { const: "x" } } },
+			required: ["tags"],
 		});
+		const schema = ajv.compile({ type: "object", required: ["x"] });
+		const countingSelector = Object.assign(
+			(...args: Parameters<typeof selector>) => {
+				selectorCalls++;
+				return selector(...args);
+			},
+			selector,
+		);
+		const countingSchema = Object.assign(
+			(...args: Parameters<typeof schema>) => {
+				schemaCalls++;
+				return schema(...args);
+			},
+			schema,
+		);
+		const rule = {
+			rule: { id: "r3", name: "Disabled", enabled: false as const, schema: { type: "object", required: ["x"] } },
+			selector: countingSelector,
+			schema: countingSchema,
+		};
 		expect(
-			validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" }),
+			validateNote({
+				data: makeData({ tags: ["x"] }),
+				rules: [rule],
+				filePath: "x.md",
+			}),
 		).toHaveLength(0);
+		expect(selectorCalls).toBe(0);
+		expect(schemaCalls).toBe(0);
 	});
 
 	test("enabled: true is treated as active", () => {

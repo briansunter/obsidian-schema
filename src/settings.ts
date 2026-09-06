@@ -1,4 +1,4 @@
-import { type App, PluginSettingTab, Setting, TFile, debounce } from "obsidian";
+import { type App, type ButtonComponent, type Debouncer, Notice, PluginSettingTab, Setting, TFile, debounce } from "obsidian";
 import type SchemaPlugin from "./main";
 import { createExampleSchemaFile, openSchemaFile } from "./commands";
 
@@ -16,16 +16,66 @@ export const DEFAULT_SETTINGS: SchemaPluginSettings = {
 	showStatusBar: true,
 };
 
+export function normalizeSchemaPath(raw: unknown): string {
+	if (typeof raw !== "string") return DEFAULT_SETTINGS.schemaPath;
+	let value = raw.trim();
+	while (value.startsWith("/")) {
+		value = value.slice(1);
+	}
+	value = value.trim();
+	return value || DEFAULT_SETTINGS.schemaPath;
+}
+
+function coerceBoolean(value: unknown, fallback: boolean): boolean {
+	return typeof value === "boolean" ? value : fallback;
+}
+
+/**
+ * Runtime validation for persisted settings. Accepts unknown input (from
+ * `loadData()`), normalizes `schemaPath` (trim, fallback to default, strip
+ * leading "/") and coerces booleans (only accepts real booleans, else
+ * default). Exported for `main.ts` use.
+ */
+export function parseSettings(raw: unknown): SchemaPluginSettings {
+	if (raw == null || typeof raw !== "object") {
+		return { ...DEFAULT_SETTINGS };
+	}
+	const record = raw as Record<string, unknown>;
+	return {
+		schemaPath: normalizeSchemaPath(record["schemaPath"]),
+		validateOnStartup: coerceBoolean(
+			record["validateOnStartup"],
+			DEFAULT_SETTINGS.validateOnStartup,
+		),
+		validateOnMetadataChange: coerceBoolean(
+			record["validateOnMetadataChange"],
+			DEFAULT_SETTINGS.validateOnMetadataChange,
+		),
+		showStatusBar: coerceBoolean(
+			record["showStatusBar"],
+			DEFAULT_SETTINGS.showStatusBar,
+		),
+	};
+}
+
 export class SchemaSettingTab extends PluginSettingTab {
 	plugin: SchemaPlugin;
+	private debouncedReloadAndValidate: Debouncer<[], void> | null = null;
 
 	constructor(app: App, plugin: SchemaPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
 
+	hide(): void {
+		this.debouncedReloadAndValidate?.cancel();
+		super.hide();
+	}
+
 	display(): void {
 		const { containerEl } = this;
+		// Cancel any debouncer from a previous display() run before clearing.
+		this.debouncedReloadAndValidate?.cancel();
 		containerEl.empty();
 
 		// debounce the expensive reload+validate so rapid keystrokes don't trigger repeated full-vault scans
@@ -34,6 +84,17 @@ export class SchemaSettingTab extends PluginSettingTab {
 			600,
 			true,
 		);
+		this.debouncedReloadAndValidate = debouncedReloadAndValidate;
+
+		let openBtn: ButtonComponent | null = null;
+		let createBtn: ButtonComponent | null = null;
+
+		const updateFileButtons = (path: string) => {
+			const schemaFile = this.app.vault.getAbstractFileByPath(path);
+			const exists = schemaFile instanceof TFile;
+			openBtn?.setDisabled(!exists);
+			createBtn?.setDisabled(exists);
+		};
 
 		new Setting(containerEl)
 			.setName("Schema file path")
@@ -43,9 +104,9 @@ export class SchemaSettingTab extends PluginSettingTab {
 					.setPlaceholder("Path to schema file")
 					.setValue(this.plugin.settings.schemaPath)
 					.onChange(async (value) => {
-						this.plugin.settings.schemaPath =
-							value.trim() || "note-schema.json";
+						this.plugin.settings.schemaPath = normalizeSchemaPath(value);
 						await this.plugin.saveSettings();
+						updateFileButtons(this.plugin.settings.schemaPath);
 						debouncedReloadAndValidate();
 					}),
 			);
@@ -95,7 +156,8 @@ export class SchemaSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Schema file")
 			.setDesc("Open or create the schema rules file.")
-			.addButton((btn) =>
+			.addButton((btn) => {
+				openBtn = btn;
 				btn
 					.setButtonText("Open schema file")
 					.setDisabled(!exists)
@@ -103,9 +165,10 @@ export class SchemaSettingTab extends PluginSettingTab {
 						openSchemaFile({
 							plugin: this.plugin,
 						}),
-					),
-			)
-			.addButton((btn) =>
+					);
+			})
+			.addButton((btn) => {
+				createBtn = btn;
 				btn
 					.setButtonText("Create example schema")
 					.setDisabled(exists)
@@ -114,8 +177,8 @@ export class SchemaSettingTab extends PluginSettingTab {
 							plugin: this.plugin,
 						});
 						this.display();
-					}),
-			);
+					});
+			});
 
 		new Setting(containerEl)
 			.setName("Validate now")
@@ -124,8 +187,14 @@ export class SchemaSettingTab extends PluginSettingTab {
 				btn
 					.setButtonText("Validate vault")
 					.setCta()
-					.onClick(async () => {
-						await this.plugin.service.refresh();
+					.onClick(() => {
+						this.plugin.service
+							.refresh()
+							.catch((err: unknown) => {
+								const msg =
+									err instanceof Error ? err.message : String(err);
+								new Notice(`Validation failed: ${msg}`);
+							});
 					}),
 			);
 	}

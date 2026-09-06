@@ -71,28 +71,107 @@ function formatTypeParam(type: unknown): string {
 	return `${head}, or ${tail}`;
 }
 
-function pathLabel(instancePath: string): string {
-	if (!instancePath) return "note";
-	return instancePath.replace(/^\//, "").replace(/\//g, ".");
+export interface RichValidationIssue extends ValidationIssue {
+	jsonPointer?: string;
+	schemaPath?: string;
+	params?: Record<string, unknown>;
+}
+
+export function decodeJsonPointer(pointer: string): string[] {
+	if (!pointer) return [];
+	if (pointer[0] !== "/") {
+		// Defensive: not a standard pointer — treat as a single escaped segment.
+		return [pointer.replace(/~1/g, "/").replace(/~0/g, "~")];
+	}
+	return pointer
+		.split("/")
+		.slice(1)
+		.map((seg) => seg.replace(/~1/g, "/").replace(/~0/g, "~"));
+}
+
+const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const ARRAY_INDEX_RE = /^(0|[1-9][0-9]*)$/;
+
+/** Render a decoded JSON Pointer as a display label with bracket notation. Root "" -> "note". */
+export function formatInstancePath(pointer: string): string {
+	const segs = decodeJsonPointer(pointer);
+	if (segs.length === 0) return "note";
+	let out = "";
+	segs.forEach((seg, idx) => {
+		if (ARRAY_INDEX_RE.test(seg)) {
+			out += `[${seg}]`;
+			return;
+		}
+		if (IDENTIFIER_RE.test(seg)) {
+			out += idx === 0 ? seg : `.${seg}`;
+			return;
+		}
+		const bracket = `[${JSON.stringify(seg)}]`;
+		out += bracket;
+	});
+	return out;
+}
+
+export function pathLabel(instancePath: string): string {
+	return formatInstancePath(instancePath);
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+	return (
+		!!value &&
+		(typeof value === "object" || typeof value === "function") &&
+		typeof (value as { then?: unknown }).then === "function"
+	);
+}
+
+function assertSyncValidator(fn: ValidateFunction, where: string): void {
+	if ((fn as unknown as { $async?: unknown }).$async === true) {
+		throw new Error(
+			`Async validator (${where}) is not supported: $async:true schemas must be rejected at config compile time.`,
+		);
+	}
+}
+
+function callSyncValidator(
+	fn: ValidateFunction,
+	data: unknown,
+	where: string,
+): boolean {
+	assertSyncValidator(fn, where);
+	const result = (fn as (d: unknown) => unknown)(data);
+	if (isThenable(result)) {
+		throw new Error(
+			`Async validator result (${where}) is not supported: validator returned a Promise.`,
+		);
+	}
+	return !!result;
 }
 
 export function validateNote(args: {
 	data: NoteValidationData;
 	rules: CompiledRule[];
 	filePath: string;
-}): ValidationIssue[] {
+}): RichValidationIssue[] {
 	const { data, rules, filePath } = args;
-	const issues: ValidationIssue[] = [];
+	const issues: RichValidationIssue[] = [];
 
 	for (const compiled of rules) {
 		if (compiled.rule.enabled === false) continue;
 
 		if (compiled.selector) {
-			const matches = compiled.selector(data);
+			const matches = callSyncValidator(
+				compiled.selector,
+				data,
+				`selector for rule "${compiled.rule.id}"`,
+			);
 			if (!matches) continue;
 		}
 
-		const ok = compiled.schema(data);
+		const ok = callSyncValidator(
+			compiled.schema,
+			data,
+			`schema for rule "${compiled.rule.id}"`,
+		);
 		if (ok) continue;
 
 		const errors = compiled.schema.errors ?? [];
@@ -101,9 +180,12 @@ export function validateNote(args: {
 				filePath,
 				ruleId: compiled.rule.id,
 				ruleName: compiled.rule.name,
-				instancePath: pathLabel(err.instancePath ?? ""),
+				instancePath: formatInstancePath(err.instancePath ?? ""),
 				message: formatAjvError(err),
 				keyword: err.keyword,
+				jsonPointer: err.instancePath ?? "",
+				schemaPath: err.schemaPath,
+				params: { ...((err.params as Record<string, unknown>) ?? {}) },
 			});
 		}
 	}

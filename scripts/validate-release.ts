@@ -70,12 +70,53 @@ export function validateManifestFields(manifest: unknown): string[] {
 			errors.push(`manifest.json is missing required field "${field}"`);
 		}
 	}
+	for (const field of ["id", "name", "description"] as const) {
+		const v = m[field];
+		if (
+			v !== undefined &&
+			v !== null &&
+			v !== "" &&
+			(typeof v !== "string" || v.trim().length === 0)
+		) {
+			errors.push(`manifest.json "${field}" must be a non-blank string`);
+		}
+	}
+	if (
+		m.isDesktopOnly !== undefined &&
+		typeof m.isDesktopOnly !== "boolean"
+	) {
+		errors.push(
+			`manifest.json "isDesktopOnly" must be a boolean: ${JSON.stringify(m.isDesktopOnly)}`,
+		);
+	}
 	if (m.version !== undefined && !isValidSemVer(m.version)) {
 		errors.push(
 			`manifest.json version is not valid SemVer: ${JSON.stringify(m.version)}`,
 		);
 	}
+	if (m.minAppVersion !== undefined && !isValidSemVer(m.minAppVersion)) {
+		errors.push(
+			`manifest.json minAppVersion is not valid SemVer: ${JSON.stringify(m.minAppVersion)}`,
+		);
+	}
 	return errors;
+}
+
+export function validatePackageVersion(packageVersion: unknown): string[] {
+	if (
+		typeof packageVersion !== "string" ||
+		packageVersion.trim().length === 0
+	) {
+		return [
+			`package.json version must be a non-blank string: ${JSON.stringify(packageVersion)}`,
+		];
+	}
+	if (!isValidSemVer(packageVersion)) {
+		return [
+			`package.json version is not valid SemVer: ${JSON.stringify(packageVersion)}`,
+		];
+	}
+	return [];
 }
 
 export function validateVersionConsistency(args: {
@@ -115,6 +156,11 @@ export function validateVersionsMapping(args: {
 	if (mapped === undefined) {
 		return [
 			`versions.json has no entry for manifest version "${manifestVersion}"`,
+		];
+	}
+	if (!isValidSemVer(minAppVersion)) {
+		return [
+			`manifest.json minAppVersion is not valid SemVer: ${JSON.stringify(minAppVersion)}`,
 		];
 	}
 	if (mapped !== minAppVersion) {
@@ -218,6 +264,11 @@ export function runAll(opts: { dir: string; tag?: string }): RunAllResult {
 
 	if (manifest !== undefined) {
 		errors.push(...validateManifestFields(manifest));
+	}
+	if (pkg !== undefined) {
+		errors.push(
+			...validatePackageVersion((pkg as Record<string, unknown>).version),
+		);
 	}
 	if (manifest !== undefined && pkg !== undefined) {
 		errors.push(

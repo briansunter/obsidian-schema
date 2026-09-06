@@ -1,5 +1,26 @@
 import type {NoteFileMeta, NoteValidationData} from "./types";
 
+/**
+ * Metadata-cache contract (P1-3).
+ *
+ * The validation service treats a `null`/`undefined` metadata cache as
+ * "metadata unavailable" (e.g. cache not yet ready) rather than "note has
+ * no metadata". Use these helpers to make that distinction explicit.
+ *
+ * `buildNoteValidationData` itself stays pure: it only normalizes the
+ * frontmatter/tags inputs it is given and never reads the vault.
+ */
+
+/** True when a metadata cache object is present (even if empty). */
+export function hasMetadataCache(cache: unknown): boolean {
+	return cache != null;
+}
+
+/** True when no metadata cache is available (`null`/`undefined`). */
+export function isMetadataUnavailable(cache: unknown): boolean {
+	return cache == null;
+}
+
 function normalizeTag(raw: string): string {
 	let value = raw.trim();
 	while (value.startsWith("#")) {

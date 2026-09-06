@@ -190,15 +190,15 @@ describe("compileConfigFromText — top-level shape errors", () => {
 		expect(result.configIssues[0]?.message).toContain("JSON object");
 	});
 
-	test("missing version reports a version issue but processing continues", () => {
+	test("missing version reports a version issue and refuses to run (fail-closed)", () => {
 		const result = compileConfigFromText(
 			JSON.stringify({rules: [{id: "x", name: "x", schema: {type: "object"}}]}),
 		);
 		expect(result.configIssues.some((i) => i.path === "version")).toBe(true);
-		expect(result.compiledRules).toHaveLength(1);
+		expect(result.compiledRules).toHaveLength(0);
 	});
 
-	test("wrong version (2) reports issue but processes rules", () => {
+	test("wrong version (2) reports issue and compiles nothing (fail-closed)", () => {
 		const result = compileConfigFromText(
 			JSON.stringify({
 				version: 2,
@@ -207,7 +207,7 @@ describe("compileConfigFromText — top-level shape errors", () => {
 		);
 		const versionIssue = result.configIssues.find((i) => i.path === "version");
 		expect(versionIssue?.message).toContain("version");
-		expect(result.compiledRules).toHaveLength(1);
+		expect(result.compiledRules).toHaveLength(0);
 	});
 
 	test("missing rules array yields a config issue and no rules", () => {

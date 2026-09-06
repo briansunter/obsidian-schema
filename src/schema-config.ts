@@ -48,12 +48,15 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 	}
 
 	const config = parsed as Partial<SchemaConfig>;
+	// Unknown top-level fields are intentionally ignored (forward-compatible).
 
 	if (config.version !== 1) {
 		issues.push({
 			message: `Schema config "version" must be 1 (got ${JSON.stringify(config.version)}).`,
 			path: "version",
 		});
+		// Fail-closed: do not run v1 assumptions on unknown versions.
+		return {compiledRules: [], configIssues: issues, configLoaded: true};
 	}
 
 	if (!Array.isArray(config.rules)) {
@@ -94,10 +97,50 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 			});
 			continue;
 		}
+
+		if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+			issues.push({
+				message: `Rule "${raw.id}" field "enabled" must be a boolean (got ${JSON.stringify(raw.enabled)}).`,
+				path: `${rulePath}.enabled`,
+			});
+			continue;
+		}
+
+		if (typeof raw.schema === "boolean") {
+			issues.push({
+				message: `Rule "${raw.id}" schema must be a JSON Schema object.`,
+				path: `${rulePath}.schema`,
+			});
+			continue;
+		}
 		if (!isPlainObject(raw.schema)) {
 			issues.push({
 				message: `Rule "${raw.id}" is missing required object field "schema".`,
 				path: `${rulePath}.schema`,
+			});
+			continue;
+		}
+
+		// Within-rule $id collision policy: selector and schema share one Ajv
+		// instance, so identical $ids would collide. Reject explicitly.
+		// Cross-rule reuse stays allowed (per-rule Ajv instances).
+		const selectorId =
+			isPlainObject(raw.selector) &&
+			typeof (raw.selector as Record<string, unknown>).$id === "string"
+				? ((raw.selector as Record<string, unknown>).$id as string)
+				: undefined;
+		const schemaId =
+			typeof (raw.schema as Record<string, unknown>).$id === "string"
+				? ((raw.schema as Record<string, unknown>).$id as string)
+				: undefined;
+		if (
+			selectorId !== undefined &&
+			schemaId !== undefined &&
+			selectorId === schemaId
+		) {
+			issues.push({
+				message: `Rule "${raw.id}" selector and schema must not share the same $id ${JSON.stringify(selectorId)}.`,
+				path: rulePath,
 			});
 			continue;
 		}
@@ -123,6 +166,13 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 				});
 				continue;
 			}
+			if ((selectorFn as unknown as { $async?: unknown }).$async === true) {
+				issues.push({
+					message: `Rule "${raw.id}" selector must not use async schema ($async:true). Async validators are not supported.`,
+					path: `${rulePath}.selector`,
+				});
+				continue;
+			}
 		}
 
 		let schemaFn;
@@ -132,6 +182,13 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 			const msg = err instanceof Error ? err.message : String(err);
 			issues.push({
 				message: `Rule "${raw.id}" schema failed to compile: ${msg}`,
+				path: `${rulePath}.schema`,
+			});
+			continue;
+		}
+		if ((schemaFn as unknown as { $async?: unknown }).$async === true) {
+			issues.push({
+				message: `Rule "${raw.id}" schema must not use async schema ($async:true). Async validators are not supported.`,
 				path: `${rulePath}.schema`,
 			});
 			continue;
