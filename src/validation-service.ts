@@ -3,8 +3,10 @@ import type {
 	ConfigIssue,
 	NoteFileMeta,
 	NoteOutcome,
+	ScanCompletion,
 	ValidationIssue,
 	ValidationState,
+	ValidationSummary,
 } from "./types";
 import { buildNoteValidationData, isMetadataUnavailable } from "./note-data";
 import { compileConfigFromText } from "./schema-config";
@@ -41,9 +43,18 @@ const EMPTY_SNAPSHOT: CompiledSnapshot = {
 };
 
 interface Waiter {
-	resolve: () => void;
+	resolve: (completion: ScanCompletion) => void;
 	reject: (err: unknown) => void;
 }
+
+/** Admission verdict for publishing or validating a path. */
+export type Admission =
+	| { kind: "accepted"; file: TFile }
+	| {
+			kind: "excluded";
+			reason: "deleted" | "not-found" | "ineligible" | "superseded-identity";
+	  }
+	| { kind: "error"; error: unknown };
 
 export class ValidationService {
 	private readonly listeners = new Set<Listener>();
@@ -65,6 +76,8 @@ export class ValidationService {
 	};
 	private fullRunInFlight = false;
 	private runWaiters: Waiter[] = [];
+	/** Waiters owned by the currently running follow-up scan, if any. */
+	private activeFollowUp: Waiter[] | null = null;
 	private completedScans = 0;
 	/** Between-batch yield; replaceable in tests for deterministic pauses. */
 	private yieldScheduler: () => Promise<void> = () =>
@@ -75,6 +88,12 @@ export class ValidationService {
 	private readonly noteRev = new Map<string, number>();
 	/** Paths deleted while a scan may be in flight, with the deletion revision. */
 	private readonly tombstones = new Map<string, number>();
+	/**
+	 * Last vault object observed per path. removeFile() deliberately keeps
+	 * the old entry so recreation (different object) can be distinguished
+	 * from a retained stale reference (same object).
+	 */
+	private readonly knownIdentity = new Map<string, TFile>();
 	/**
 	 * Folder-deletion epochs, bumped by removeFolder(). A scan snapshots this
 	 * map at start; any path whose ancestor folder epoch changed before
@@ -114,11 +133,15 @@ export class ValidationService {
 		this.yieldScheduler = fn;
 	}
 
-	/** Drop queued follow-up scans, rejecting their promises (cancelled). */
+	/** Drop queued follow-up scans, settling them as cancelled. */
 	cancelPending(): void {
 		const waiters = this.runWaiters.splice(0);
-		const err = new Error("Validation scan cancelled.");
-		for (const w of waiters) w.reject(err);
+		const completion: ScanCompletion = { kind: "cancelled" };
+		for (const w of waiters) w.resolve(completion);
+		if (this.activeFollowUp !== null) {
+			for (const w of this.activeFollowUp) w.resolve(completion);
+			this.activeFollowUp = null;
+		}
 	}
 
 	dispose(): void {
@@ -131,7 +154,12 @@ export class ValidationService {
 			generation: this.requestedGeneration,
 			rules: [],
 		};
-		this.cancelPending();
+		// Settle queued callers AND callers owned by a running follow-up
+		// scan (C04): no one observes success for unfinished work.
+		const queued = this.runWaiters.splice(0);
+		const active = this.activeFollowUp ?? [];
+		this.activeFollowUp = null;
+		for (const w of [...queued, ...active]) w.resolve({ kind: "cancelled" });
 		this.listeners.clear();
 	}
 
@@ -204,28 +232,72 @@ export class ValidationService {
 	}
 
 	/**
-	 * Admission gate for publishing any result (scan-computed or imported
-	 * from live state): the file must currently exist with the same vault
-	 * identity, remain an eligible note, and not be under a deletion marker.
-	 * Recreation clears the marker via touch(), so a present marker always
-	 * means "deleted with no observed recreation".
+	 * Admission verdict for a path: whether it currently exists with a live
+	 * vault identity, remains an eligible note, and is not under a deletion
+	 * marker. When `candidate` is non-null, the vault must resolve to that
+	 * exact object — a retained reference to a deleted or replaced file is
+	 * not proof of anything. A present tombstone still yields to a newly
+	 * observed identity (recreation); it only excludes the previously known
+	 * object or a currently absent path. Lookup failures are reported as
+	 * errors, never silently treated as absence.
 	 */
-	private admitForPublish(path: string, candidate: TFile | null): boolean {
-		if (this.tombstones.has(path)) return false;
+	private checkAdmission(path: string, candidate: TFile | null): Admission {
 		let current: unknown;
 		try {
 			current = this.app.vault.getAbstractFileByPath(path);
-		} catch {
-			return false;
+		} catch (error) {
+			return { kind: "error", error };
 		}
-		if (!(current instanceof TFile)) return false;
-		if (candidate !== null && current !== candidate) return false;
-		return ValidationService.isEligiblePath(
+		if (!(current instanceof TFile)) {
+			return this.tombstones.has(path)
+				? { kind: "excluded", reason: "deleted" }
+				: { kind: "excluded", reason: "not-found" };
+		}
+		if (candidate !== null && current !== candidate) {
+			return { kind: "excluded", reason: "superseded-identity" };
+		}
+		if (this.tombstones.has(path)) {
+			const known = this.knownIdentity.get(path);
+			if (known !== undefined && current === known) {
+				return { kind: "excluded", reason: "deleted" };
+			}
+			// Newly observed identity (or never individually tracked):
+			// recreation wins over the historical deletion marker.
+		}
+		const eligible = ValidationService.isEligiblePath(
 			path,
 			current.extension,
 			() => this.getSchemaPath(),
 			this.activeConfigPath,
 		);
+		if (!eligible) return { kind: "excluded", reason: "ineligible" };
+		return { kind: "accepted", file: current };
+	}
+
+	private vaultLookup(path: string): TFile | null {
+		try {
+			const current = this.app.vault.getAbstractFileByPath(path);
+			return current instanceof TFile ? current : null;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Lifecycle observation, decoupled from evaluation scheduling: record
+	 * that a file currently exists, advance its revision, and clear any
+	 * obsolete deletion state. Callers invoke this on create/modify/metadata
+	 * events regardless of the automatic-validation setting; the setting
+	 * controls only whether evaluation is scheduled.
+	 */
+	noteObserved(file: TFile): void {
+		if (this.disposed) return;
+		if (!this.isEligibleFile(file)) return;
+		const current = this.vaultLookup(file.path);
+		if (current === null) return;
+		this.touch(file.path);
+		this.tombstones.delete(file.path);
+		this.knownIdentity.set(file.path, current);
 	}
 
 	/** True when a folder epoch above the path changed since the snapshot. */
@@ -371,9 +443,30 @@ export class ValidationService {
 			this.removeFile(file.path);
 			return;
 		}
+		// Admission before any lifecycle mutation: a retained reference to a
+		// deleted or replaced file must not clear deletion state (C03), and a
+		// vault lookup failure must surface as an error, not silent absence.
+		const admission = this.checkAdmission(file.path, file);
+		if (admission.kind === "error") {
+			this.recordAdmissionError(file.path, admission.error);
+			return;
+		}
+		if (admission.kind !== "accepted") {
+			if (admission.reason === "superseded-identity") {
+				// The path exists under a new identity: observe reality (no
+				// evaluation of either object here) and let events or a scan
+				// validate the current file.
+				this.noteObserved(file);
+				return;
+			}
+			this.removeFile(file.path);
+			return;
+		}
 		// The note changed (or was explicitly re-requested): advance its
 		// revision so an in-flight full scan cannot overwrite this update.
-		this.touch(file.path);
+		const myRev = this.touch(file.path);
+		this.tombstones.delete(file.path);
+		this.knownIdentity.set(file.path, file);
 		if (!this.hasUsableConfig()) return;
 
 		// Synchronous: the active snapshot cannot change mid-call, so stamping
@@ -394,6 +487,7 @@ export class ValidationService {
 					reason: "metadata",
 					checkedAt: now,
 					configGeneration: snap.generation,
+					noteRevision: myRev,
 				};
 				this.setState({ pendingFiles: [...pending], noteOutcomes: outcomes });
 				return;
@@ -420,6 +514,7 @@ export class ValidationService {
 					checkedAt: now,
 					matchedRuleIds,
 					configGeneration: snap.generation,
+					noteRevision: myRev,
 				};
 			} else if (matchedRuleIds.length === 0) {
 				delete next[file.path];
@@ -428,6 +523,7 @@ export class ValidationService {
 					checkedAt: now,
 					matchedRuleIds: [],
 					configGeneration: snap.generation,
+					noteRevision: myRev,
 				};
 			} else {
 				delete next[file.path];
@@ -436,6 +532,7 @@ export class ValidationService {
 					checkedAt: now,
 					matchedRuleIds,
 					configGeneration: snap.generation,
+					noteRevision: myRev,
 				};
 			}
 			delete nextErrors[file.path];
@@ -465,6 +562,7 @@ export class ValidationService {
 				message: msg,
 				checkedAt: now,
 				configGeneration: snap.generation,
+				noteRevision: myRev,
 			};
 			this.setState({
 				issuesByFile: next,
@@ -474,6 +572,52 @@ export class ValidationService {
 				configGeneration: snap.generation,
 			});
 		}
+	}
+
+	/** Record a vault-lookup failure as a run-visible error (C05). */
+	private recordAdmissionError(path: string, error: unknown): void {
+		if (this.disposed) return;
+		const msg = error instanceof Error ? error.message : String(error);
+		const full = `Could not check "${path}": ${msg}`;
+		const nextErrors = { ...(this.state.fileErrors ?? {}), [path]: full };
+		const outcomes: Record<string, NoteOutcome> = {
+			...(this.state.noteOutcomes ?? {}),
+		};
+		outcomes[path] = {
+			kind: "error",
+			message: full,
+			checkedAt: Date.now(),
+			configGeneration: this.activeSnapshot.generation,
+			noteRevision: this.revOf(path),
+		};
+		const pending = new Set(this.state.pendingFiles ?? []);
+		pending.delete(path);
+		this.setState({
+			fileErrors: nextErrors,
+			noteOutcomes: outcomes,
+			pendingFiles: [...pending],
+		});
+	}
+
+	/** Record a lookup failure found mid-scan as a run-visible error. */
+	private recordScanAdmissionError(
+		path: string,
+		error: unknown,
+		fileErrors: Record<string, string>,
+		noteOutcomes: Record<string, NoteOutcome>,
+		checkedAt: number,
+		generation: number,
+	): void {
+		const msg = error instanceof Error ? error.message : String(error);
+		const full = `Could not check "${path}": ${msg}`;
+		fileErrors[path] = full;
+		noteOutcomes[path] = {
+			kind: "error",
+			message: full,
+			checkedAt,
+			configGeneration: generation,
+			noteRevision: this.revOf(path),
+		};
 	}
 
 	removeFile(path: string): void {
@@ -570,41 +714,54 @@ export class ValidationService {
 	}
 
 	/**
-	 * Validate every eligible note. Concurrent callers join a queue: each
-	 * returned promise resolves only after a scan covering their request has
-	 * completed. Overlapping scans never run; queued callers coalesce into a
-	 * single follow-up scan.
+	 * Validate every eligible note. Concurrent callers join a queue and each
+	 * promise settles with the completion covering their request: overlapping
+	 * scans never run, and queued callers coalesce into follow-up scans.
+	 * Superseded follow-ups transparently re-queue onto the replacement
+	 * configuration, so callers observe completed/cancelled/failed — never a
+	 * silent success for untried work. Thrown failures reject.
 	 */
-	async validateVault(): Promise<void> {
-		if (this.disposed) return;
+	async validateVault(): Promise<ScanCompletion> {
+		if (this.disposed) return { kind: "cancelled" };
 		if (this.fullRunInFlight) {
-			await new Promise<void>((resolve, reject) => {
+			return new Promise<ScanCompletion>((resolve, reject) => {
 				this.runWaiters.push({ resolve, reject });
 			});
-			return;
 		}
 		this.fullRunInFlight = true;
+		let completion: ScanCompletion = { kind: "cancelled" };
 		try {
 			this.setState({ isRunning: true });
-			await this.runScanOnce();
-			while (!this.disposed) {
+			completion = await this.runScanOnce();
+			while (!this.disposed && completion.kind !== "failed") {
 				// One follow-up scan satisfies every caller queued so far.
 				const waiters = this.runWaiters.splice(0);
 				if (waiters.length === 0) break;
+				this.activeFollowUp = waiters;
 				try {
-					await this.runScanOnce();
-					for (const w of waiters) w.resolve();
-				} catch (err) {
-					for (const w of waiters) w.reject(err);
-					throw err;
+					completion = await this.runScanOnce();
+				} finally {
+					this.activeFollowUp = null;
+				}
+				if (completion.kind === "completed") {
+					for (const w of waiters) w.resolve(completion);
+				} else if (completion.kind === "cancelled") {
+					for (const w of waiters) w.resolve(completion);
+					break;
+				} else if (completion.kind === "superseded") {
+					// Move onto the replacement generation instead of
+					// reporting a stale success.
+					this.runWaiters.unshift(...waiters);
 				}
 			}
+			return completion;
 		} catch (err) {
 			// Fatal failure outside the per-file boundary: every queued caller
 			// must observe failure, never success, and the run must read as
 			// failed rather than silently idle with transient pending state.
 			const waiters = this.runWaiters.splice(0);
 			for (const w of waiters) w.reject(err);
+			completion = { kind: "failed", error: err };
 			if (!this.disposed) {
 				try {
 					this.setState({
@@ -637,8 +794,8 @@ export class ValidationService {
 		}
 	}
 
-	private async runScanOnce(): Promise<void> {
-		if (this.disposed) return;
+	private async runScanOnce(): Promise<ScanCompletion> {
+		if (this.disposed) return { kind: "cancelled" };
 		const snap = this.activeSnapshot;
 		const runGeneration = snap.generation;
 		let runPath: string;
@@ -649,12 +806,12 @@ export class ValidationService {
 		}
 
 		if (!this.hasUsableConfig()) {
-			if (this.disposed) return;
-			if (this.activeSnapshot !== snap) return;
+			if (this.disposed) return { kind: "cancelled" };
+			if (this.activeSnapshot !== snap) return { kind: "superseded" };
 			try {
-				if (runPath !== this.getSchemaPath()) return;
+				if (runPath !== this.getSchemaPath()) return { kind: "superseded" };
 			} catch {
-				return;
+				return { kind: "superseded" };
 			}
 			this.setState({
 				issuesByFile: {},
@@ -668,7 +825,7 @@ export class ValidationService {
 				scanProgress: null,
 			});
 			this.completedScans += 1;
-			return;
+			return { kind: "completed", generation: runGeneration };
 		}
 
 		const issuesByFile: Record<string, ValidationIssue[]> = {};
@@ -693,24 +850,47 @@ export class ValidationService {
 
 		const BATCH_SIZE = 50;
 		for (let i = 0; i < files.length; i += BATCH_SIZE) {
-			if (this.disposed) return;
-			if (this.activeSnapshot !== snap) return;
+			if (this.disposed) return { kind: "cancelled" };
+			if (this.activeSnapshot !== snap) return { kind: "superseded" };
 			try {
-				if (runPath !== this.getSchemaPath()) return;
+				if (runPath !== this.getSchemaPath()) return { kind: "superseded" };
 			} catch {
-				return;
+				return { kind: "superseded" };
 			}
 			const batch = files.slice(i, i + BATCH_SIZE);
 			// Metadata-pendings found by this batch, published at the yield
 			// below so retries can discover them while the scan is paused.
 			const batchPending: string[] = [];
 			for (const file of batch) {
-				if (this.disposed) return;
-				if (this.activeSnapshot !== snap) return;
+				if (this.disposed) return { kind: "cancelled" };
+				if (this.activeSnapshot !== snap) return { kind: "superseded" };
 				// Re-enforce admission at read time: the candidate may have
 				// been deleted, recreated, renamed, or excluded while paused.
-				if (!this.admitForPublish(file.path, file)) continue;
-				readRevs.set(file.path, this.revOf(file.path));
+				// A newly observed identity clears a historical deletion
+				// marker so restored files are discovered (C01).
+				const admission = this.checkAdmission(file.path, file);
+				if (admission.kind === "error") {
+					// Tracked as read so publication keeps (rather than
+					// drops) this run-visible error.
+					readRevs.set(file.path, this.revOf(file.path));
+					this.recordScanAdmissionError(
+						file.path,
+						admission.error,
+						fileErrors,
+						noteOutcomes,
+						now,
+						runGeneration,
+					);
+					continue;
+				}
+				if (admission.kind !== "accepted") continue;
+				if (this.tombstones.has(file.path)) {
+					this.touch(file.path);
+					this.tombstones.delete(file.path);
+				}
+				this.knownIdentity.set(file.path, admission.file);
+				const readRev = this.revOf(file.path);
+				readRevs.set(file.path, readRev);
 				try {
 					const built = this.buildDataForFile(file);
 					if (built.pending) {
@@ -721,6 +901,7 @@ export class ValidationService {
 							reason: "metadata",
 							checkedAt: now,
 							configGeneration: runGeneration,
+							noteRevision: readRev,
 						};
 						continue;
 					}
@@ -736,6 +917,7 @@ export class ValidationService {
 							checkedAt: now,
 							matchedRuleIds,
 							configGeneration: runGeneration,
+							noteRevision: readRev,
 						};
 					} else if (matchedRuleIds.length === 0) {
 						noteOutcomes[file.path] = {
@@ -743,6 +925,7 @@ export class ValidationService {
 							checkedAt: now,
 							matchedRuleIds: [],
 							configGeneration: runGeneration,
+							noteRevision: readRev,
 						};
 					} else {
 						noteOutcomes[file.path] = {
@@ -750,6 +933,7 @@ export class ValidationService {
 							checkedAt: now,
 							matchedRuleIds,
 							configGeneration: runGeneration,
+							noteRevision: readRev,
 						};
 					}
 				} catch (err) {
@@ -760,6 +944,7 @@ export class ValidationService {
 						message: msg,
 						checkedAt: now,
 						configGeneration: runGeneration,
+						noteRevision: readRev,
 					};
 				}
 			}
@@ -785,12 +970,12 @@ export class ValidationService {
 			}
 		}
 
-		if (this.disposed) return;
-		if (this.activeSnapshot !== snap) return;
+		if (this.disposed) return { kind: "cancelled" };
+		if (this.activeSnapshot !== snap) return { kind: "superseded" };
 		try {
-			if (runPath !== this.getSchemaPath()) return;
+			if (runPath !== this.getSchemaPath()) return { kind: "superseded" };
 		} catch {
-			return;
+			return { kind: "superseded" };
 		}
 
 		// Reconcile: every published result — scan-computed or imported from
@@ -798,6 +983,10 @@ export class ValidationService {
 		// scan (or observably created after it started), still exists with a
 		// live vault identity, remains an eligible note, sits under no
 		// deleted folder epoch, and carries this scan's configuration.
+		// A live result additionally needs a noteRevision proving it was
+		// written after the latest lifecycle event for that path (C02):
+		// folder deletion invalidates older results, not results produced
+		// for a restored file afterwards.
 		const live = this.state;
 		const finalIssues = { ...issuesByFile };
 		const finalErrors = { ...fileErrors };
@@ -809,6 +998,14 @@ export class ValidationService {
 		};
 		const epochDropped = (path: string): boolean =>
 			this.folderInvalidated(path, epochSnapshot);
+		const liveOutcomeIsCurrent = (path: string): boolean => {
+			const outcome = live.noteOutcomes?.[path];
+			return (
+				outcome !== undefined && outcome.noteRevision === this.revOf(path)
+			);
+		};
+		const checkLive = (path: string): Admission =>
+			this.checkAdmission(path, null);
 		// Scan-computed entries: drop anything touched (live wins below),
 		// deleted, folder-invalidated, or no longer admittable.
 		for (const path of Object.keys(finalOutcomes)) {
@@ -830,13 +1027,34 @@ export class ValidationService {
 				dropAll(path);
 				continue;
 			}
-			const candidate = candidates.get(path) ?? null;
-			if (!this.admitForPublish(path, candidate)) {
+			const verdict = this.checkAdmission(path, candidates.get(path) ?? null);
+			if (verdict.kind === "error") {
+				dropAll(path);
+				this.recordScanAdmissionError(
+					path,
+					verdict.error,
+					finalErrors,
+					finalOutcomes,
+					now,
+					runGeneration,
+				);
+			} else if (verdict.kind !== "accepted") {
 				dropAll(path);
 			}
 		}
 		for (const path of Object.keys(finalIssues)) {
-			if (!(path in finalOutcomes) && !this.admitForPublish(path, candidates.get(path) ?? null)) {
+			if (!(path in finalOutcomes)) {
+				const verdict = this.checkAdmission(path, candidates.get(path) ?? null);
+				if (verdict.kind === "error") {
+					this.recordScanAdmissionError(
+						path,
+						verdict.error,
+						finalErrors,
+						finalOutcomes,
+						now,
+						runGeneration,
+					);
+				}
 				delete finalIssues[path];
 			}
 		}
@@ -847,7 +1065,19 @@ export class ValidationService {
 			if (this.tombstones.has(p)) continue;
 			if (epochDropped(p)) continue;
 			if (this.revOf(p) !== readRev) continue;
-			if (!this.admitForPublish(p, candidates.get(p) ?? null)) continue;
+			const verdict = this.checkAdmission(p, candidates.get(p) ?? null);
+			if (verdict.kind === "error") {
+				this.recordScanAdmissionError(
+					p,
+					verdict.error,
+					finalErrors,
+					finalOutcomes,
+					now,
+					runGeneration,
+				);
+				continue;
+			}
+			if (verdict.kind !== "accepted") continue;
 			finalPending.push(p);
 		}
 		const touched = (path: string): boolean => {
@@ -865,7 +1095,8 @@ export class ValidationService {
 			else delete target[path];
 		};
 		// Notes touched mid-scan: live state is newer — adopt it when still
-		// admittable, otherwise drop the scan's older snapshot entirely.
+		// admittable and proven current (noteRevision equality); otherwise
+		// drop the scan's older snapshot entirely.
 		for (const path of new Set([
 			...Object.keys(live.issuesByFile),
 			...Object.keys(live.fileErrors ?? {}),
@@ -873,11 +1104,24 @@ export class ValidationService {
 			...(live.pendingFiles ?? []),
 		])) {
 			if (!touched(path)) continue;
-			if (
-				this.tombstones.has(path) ||
-				epochDropped(path) ||
-				!this.admitForPublish(path, null)
-			) {
+			if (this.tombstones.has(path) || epochDropped(path)) {
+				dropAll(path);
+				continue;
+			}
+			const verdict = checkLive(path);
+			if (verdict.kind === "error") {
+				dropAll(path);
+				this.recordScanAdmissionError(
+					path,
+					verdict.error,
+					finalErrors,
+					finalOutcomes,
+					now,
+					runGeneration,
+				);
+				continue;
+			}
+			if (verdict.kind !== "accepted" || !liveOutcomeIsCurrent(path)) {
 				dropAll(path);
 				continue;
 			}
@@ -900,12 +1144,16 @@ export class ValidationService {
 		}
 		// Paths never read by this scan: adopt live state only with proof it
 		// belongs here — current existence, eligibility, no deletion marker,
-		// and an outcome stamped with this scan's configuration. Absence from
-		// the read set alone proves nothing (excluded, removed, or stale).
+		// a current noteRevision, and an outcome stamped with this scan's
+		// configuration. Absence from the read set alone proves nothing
+		// (excluded, removed, or stale).
 		const adoptable = (path: string): boolean => {
 			if (readRevs.has(path)) return false;
-			if (!this.admitForPublish(path, null)) return false;
+			if (this.tombstones.has(path)) return false;
 			if (epochDropped(path)) return false;
+			const verdict = checkLive(path);
+			if (verdict.kind !== "accepted") return false;
+			if (!liveOutcomeIsCurrent(path)) return false;
 			return live.noteOutcomes?.[path]?.configGeneration === runGeneration;
 		};
 		for (const path of new Set([
@@ -927,8 +1175,10 @@ export class ValidationService {
 		}
 		for (const path of live.pendingFiles ?? []) {
 			if (readRevs.has(path)) continue;
-			if (!this.admitForPublish(path, null)) continue;
+			if (this.tombstones.has(path)) continue;
 			if (epochDropped(path)) continue;
+			const verdict = checkLive(path);
+			if (verdict.kind !== "accepted") continue;
 			if (!finalPending.includes(path)) finalPending.push(path);
 		}
 
@@ -957,6 +1207,7 @@ export class ValidationService {
 			scanProgress: null,
 		});
 		this.completedScans += 1;
+		return { kind: "completed", generation: runGeneration };
 	}
 
 	totalIssueCount(): number {
@@ -968,6 +1219,56 @@ export class ValidationService {
 
 	hasConfigErrors(): boolean {
 		return this.state.configIssues.length > 0;
+	}
+
+	/**
+	 * One shared presentation model derived from ValidationState. Every
+	 * surface (results view scopes, toolbar, status bar) should derive its
+	 * wording from this instead of duplicating partial checks: a clean
+	 * result requires the relevant files to have been checked against the
+	 * current configuration with no waits or failures outstanding.
+	 */
+	getValidationSummary(): ValidationSummary {
+		const state = this.state;
+		const issueCount = this.totalIssueCount();
+		const pendingCount = (state.pendingFiles ?? []).length;
+		const errorCount = Object.keys(state.fileErrors ?? {}).length;
+		const outcomes = state.noteOutcomes ?? {};
+		const outcomeGens = new Set(
+			Object.values(outcomes).map((o) => o.configGeneration),
+		);
+		const currentGeneration =
+			(state.lastCompletedGeneration ?? state.configGeneration ?? 0) ===
+				(state.configGeneration ?? 0) &&
+			(outcomeGens.size === 0 ||
+				(outcomeGens.size === 1 &&
+					outcomeGens.has(state.configGeneration ?? 0)));
+		if (!state.schemaFileExists) return { status: "setup", issueCount, pendingCount, errorCount, currentGeneration: true };
+		if (state.configIssues.length > 0 || state.configStatus === "invalid" || state.configStatus === "error") {
+			return { status: "config-error", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (state.configStatus === "empty") {
+			return { status: "empty", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (state.isRunning) {
+			return { status: "validating", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (state.lastRunStatus === "failed") {
+			return { status: "failed", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (state.lastRunStatus === "not-run" && Object.keys(outcomes).length === 0) {
+			return { status: "not-validated", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (!currentGeneration) {
+			return { status: "stale", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (state.lastRunStatus === "partial" || pendingCount > 0 || errorCount > 0) {
+			return { status: "partial", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		if (issueCount > 0) {
+			return { status: "issues", issueCount, pendingCount, errorCount, currentGeneration };
+		}
+		return { status: "clean", issueCount, pendingCount, errorCount, currentGeneration };
 	}
 }
 

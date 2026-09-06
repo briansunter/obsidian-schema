@@ -43,6 +43,35 @@ export interface NoteResult {
 	outcome: NoteOutcome;
 }
 
+/** How a full scan ended. Only "completed" means the requested work ran. */
+export type ScanCompletion =
+	| { kind: "completed"; generation: number }
+	| { kind: "superseded" }
+	| { kind: "cancelled" }
+	| { kind: "failed"; error: unknown };
+
+/** Shared presentation model derived from ValidationState. */
+export type ValidationSummaryStatus =
+	| "setup"
+	| "config-error"
+	| "empty"
+	| "validating"
+	| "not-validated"
+	| "failed"
+	| "stale"
+	| "partial"
+	| "issues"
+	| "clean";
+
+export interface ValidationSummary {
+	readonly status: ValidationSummaryStatus;
+	readonly issueCount: number;
+	readonly pendingCount: number;
+	readonly errorCount: number;
+	/** True when results were checked against the active configuration. */
+	readonly currentGeneration: boolean;
+}
+
 export interface ValidationIssue {
 	filePath: string;
 	ruleId: string;

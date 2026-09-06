@@ -235,6 +235,7 @@ export class SchemaResultsView extends ItemView {
 		const pending = state.pendingFiles ?? [];
 		const fileErrors = state.fileErrors ?? {};
 		const errorPaths = Object.keys(fileErrors);
+		const summary = this.service.getValidationSummary();
 
 		if (
 			fileEntries.length === 0 &&
@@ -243,14 +244,42 @@ export class SchemaResultsView extends ItemView {
 			state.configIssues.length === 0
 		) {
 			const empty = root.createDiv({ cls: "note-schema-empty" });
-			if (state.isRunning) {
-				empty.setText("Validating…");
-			} else if (state.lastRunStatus === "not-run") {
-				empty.setText("Not validated yet. Run validation to check notes.");
-			} else {
-				empty.setText("No schema issues found.");
+			// A clean result requires a current, successful check — never
+			// infer it from empty maps alone.
+			switch (summary.status) {
+				case "validating":
+					empty.setText("Validating…");
+					break;
+				case "not-validated":
+				case "setup":
+					empty.setText("Not validated yet. Run validation to check notes.");
+					break;
+				case "failed":
+					empty.setText("Validation failed; results may be incomplete.");
+					break;
+				case "stale":
+					empty.setText("Not checked against the current schema.");
+					break;
+				case "partial":
+					empty.setText("Partially validated.");
+					break;
+				default:
+					empty.setText("No schema issues found.");
+					break;
 			}
 			return;
+		}
+
+		// Surface run-level caveats above per-file rows.
+		if (summary.status === "failed") {
+			const warn = root.createDiv({ cls: "note-schema-empty" });
+			warn.setText("Validation failed; results may be incomplete.");
+		} else if (summary.status === "stale") {
+			const warn = root.createDiv({ cls: "note-schema-empty" });
+			warn.setText("Not checked against the current schema.");
+		} else if (summary.status === "partial") {
+			const warn = root.createDiv({ cls: "note-schema-empty" });
+			warn.setText("Partially validated.");
 		}
 
 		fileEntries.sort(([a], [b]) => a.localeCompare(b));
@@ -313,13 +342,27 @@ export class SchemaResultsView extends ItemView {
 		});
 
 		const state = this.service.getState();
+		const model = this.service.getValidationSummary();
 		const summary = toolbar.createSpan({ cls: "note-schema-summary" });
 		summary.setAttr("role", "status");
-		if (state.isRunning) {
-			summary.setText("Validating…");
-		} else if (this.service.hasConfigErrors()) {
-			summary.setText("Config error");
+		const markError = (text: string) => {
+			summary.setText(text);
 			summary.addClass("note-schema-summary--error");
+		};
+		if (model.status === "validating") {
+			summary.setText("Validating…");
+		} else if (model.status === "config-error") {
+			markError("Config error");
+		} else if (model.status === "setup") {
+			summary.setText("No schema file");
+		} else if (model.status === "empty") {
+			summary.setText("No rules");
+		} else if (model.status === "not-validated") {
+			summary.setText("Not validated");
+		} else if (model.status === "failed") {
+			markError(`Validation failed · ${model.issueCount} ${model.issueCount === 1 ? "issue" : "issues"}`);
+		} else if (model.status === "stale") {
+			summary.setText(`Stale · ${model.issueCount} ${model.issueCount === 1 ? "issue" : "issues"}`);
 		} else if (this.viewScope === "current") {
 			const current = this.currentFilePath();
 			const pending = state.pendingFiles ?? [];
@@ -354,6 +397,7 @@ export class SchemaResultsView extends ItemView {
 			if (pendingCount > 0) text += ` · ${pendingCount} pending`;
 			if (errorCount > 0)
 				text += ` · ${errorCount} ${errorCount === 1 ? "error" : "errors"}`;
+			if (model.status === "partial") text += " · partial";
 			summary.setText(text);
 			if (state.lastRunAt) {
 				const time = new Date(state.lastRunAt).toLocaleTimeString(undefined, {

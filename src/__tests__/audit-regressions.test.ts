@@ -331,6 +331,7 @@ describe("audit regressions", () => {
 class ScanApp {
 	files = new Map<string, { file: TFile; cache: unknown }>();
 	schemaContents = GOOD_B;
+	throwOnLookup = new Set<string>();
 
 	addNote(path: string, frontmatter: Record<string, unknown> | null) {
 		const file = new MockTFile(path, path.split("/").pop()!, "md");
@@ -351,10 +352,12 @@ class ScanApp {
 
 	get vault() {
 		return {
-			getAbstractFileByPath: (p: string) =>
-				p === "schema.json"
+			getAbstractFileByPath: (p: string) => {
+				if (this.throwOnLookup.has(p)) throw new Error(`lookup boom: ${p}`);
+				return p === "schema.json"
 					? new MockTFile(p, p, "json")
-					: (this.files.get(p)?.file ?? null),
+					: (this.files.get(p)?.file ?? null);
+			},
 			getMarkdownFiles: () =>
 				Array.from(this.files.values()).map((e) => e.file),
 			read: async () => this.schemaContents,
@@ -1014,5 +1017,263 @@ describe("staleness disclosure and agreement", () => {
 			};
 		};
 		expect(summarize(svcA)).toEqual(summarize(svcB));
+	});
+});
+
+describe("restoration lifecycle (C01/C02/C03)", () => {
+	test("C01 scan discovers recreation without any single-file validation", async () => {
+		const { app, svc } = await makeScannedService(3);
+		const victim = app.files.get("n0.md")!.file;
+		app.setCache("n0.md", { frontmatter: {}, tags: [] });
+		svc.validateFile(victim);
+		expect(svc.getState().issuesByFile["n0.md"]).toBeDefined();
+		// Delete, then recreate with a new object; no validateFile/observe.
+		app.deleteNote("n0.md");
+		svc.removeFile("n0.md");
+		const recreated = new MockTFile("n0.md", "n0", "md");
+		app.files.set("n0.md", {
+			file: recreated,
+			cache: { frontmatter: {}, tags: [] },
+		});
+		// Manual refresh alone must validate the replacement.
+		await svc.validateVault();
+		expect(svc.getState().issuesByFile["n0.md"]?.[0]?.ruleId).toBe("rb");
+		expect(svc.getState().noteOutcomes?.["n0.md"]?.kind).toBe("invalid");
+	});
+
+	test("C01 observed recreation converges (automatic-validation-disabled path)", async () => {
+		const { app, svc } = await makeScannedService(3);
+		app.deleteNote("n1.md");
+		svc.removeFile("n1.md");
+		const recreated = new MockTFile("n1.md", "n1", "md");
+		app.files.set("n1.md", {
+			file: recreated,
+			cache: { frontmatter: {}, tags: [] },
+		});
+		// What main.handleNoteEvent does when automatic validation is off:
+		// lifecycle observation only, no evaluation.
+		svc.noteObserved(recreated);
+		await svc.validateVault();
+		expect(svc.getState().issuesByFile["n1.md"]?.[0]?.ruleId).toBe("rb");
+		expect(svc.getState().noteOutcomes?.["n1.md"]?.kind).toBe("invalid");
+	});
+
+	test("C02 folder restored mid-scan: newer live result survives", async () => {
+		const app = new ScanApp();
+		for (let i = 0; i < 55; i++) {
+			app.addNote(`docs/n${i}.md`, { bb: 1 });
+		}
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		const scan = await startPausedScan(svc);
+		// Delete, restore with a broken replacement, validate it live.
+		const target = app.files.get("docs/n0.md")!;
+		app.files.delete("docs/n0.md");
+		svc.removeFile("docs/n0.md");
+		const replacement = new MockTFile("docs/n0.md", "n0", "md");
+		app.files.set("docs/n0.md", {
+			file: replacement,
+			cache: { frontmatter: {}, tags: [] },
+		});
+		void target;
+		svc.noteObserved(replacement);
+		svc.validateFile(replacement);
+		expect(svc.getState().issuesByFile["docs/n0.md"]).toBeDefined();
+		scan.release();
+		await scan.done;
+		// The old scan must not discard the newer, correct live result.
+		expect(svc.getState().issuesByFile["docs/n0.md"]?.[0]?.ruleId).toBe(
+			"rb",
+		);
+		expect(svc.getState().noteOutcomes?.["docs/n0.md"]?.kind).toBe("invalid");
+	});
+
+	test("C03 stale object validates nothing; current object works", async () => {
+		const { app, svc } = await makeScannedService(2);
+		const stale = app.files.get("n0.md")!.file;
+		app.files.delete("n0.md");
+		svc.removeFile("n0.md");
+		// No metadata anywhere: lookup resolves null.
+		svc.validateFile(stale);
+		expect(svc.getState().noteOutcomes?.["n0.md"]).toBeUndefined();
+		expect(svc.getState().pendingFiles ?? []).not.toContain("n0.md");
+		expect(svc.getState().fileErrors?.["n0.md"]).toBeUndefined();
+		// Recreated under a new identity validates normally.
+		const recreated = new MockTFile("n0.md", "n0", "md");
+		app.files.set("n0.md", {
+			file: recreated,
+			cache: { frontmatter: {}, tags: [] },
+		});
+		svc.validateFile(recreated);
+		expect(svc.getState().issuesByFile["n0.md"]?.[0]?.ruleId).toBe("rb");
+	});
+});
+
+describe("completion, failure, and summary", () => {
+	test("C04 dispose during follow-up settles callers as cancelled", async () => {
+		const { svc } = await makeScannedService(55);
+		// Persistent manual gate (unlike startPausedScan, which restores the
+		// real timer on release) so the follow-up parks until told otherwise.
+		let release!: () => void;
+		svc.setYieldScheduler(
+			() =>
+				new Promise<void>((r) => {
+					release = r;
+				}),
+		);
+		const a = svc.validateVault();
+		await new Promise((r) => setTimeout(r, 5));
+		const b = svc.validateVault();
+		release();
+		await new Promise((r) => setTimeout(r, 5));
+		// Initial scan finished (count 1); follow-up is parked again.
+		expect(svc.getCompletedScanCount()).toBe(1);
+		svc.dispose();
+		release();
+		const [aCompletion, bCompletion] = await Promise.all([a, b]);
+		expect(aCompletion).toEqual({ kind: "cancelled" });
+		expect(bCompletion).toEqual({ kind: "cancelled" });
+		expect(svc.getCompletedScanCount()).toBe(1);
+	});
+
+	test("C06 reload supersedes a paused scan explicitly", async () => {
+		const { app, svc } = await makeScannedService(55);
+		const scan = await startPausedScan(svc);
+		app.schemaContents = GOOD_A;
+		await svc.reloadConfig();
+		scan.release();
+		const completion = await scan.done;
+		expect(completion).toEqual({ kind: "superseded" });
+		expect(svc.getConfigGeneration()).toBe(2);
+	});
+
+	test("C05 lookup failure records an error, not silent exclusion", async () => {
+		const app = new ScanApp();
+		app.addNote("ok.md", { bb: 1 });
+		app.addNote("bad-lookup.md", {});
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		// Single-file path first.
+		app.throwOnLookup.add("bad-lookup.md");
+		svc.validateFile(app.files.get("bad-lookup.md")!.file);
+		expect(svc.getState().fileErrors?.["bad-lookup.md"]).toContain(
+			"Could not check",
+		);
+		app.throwOnLookup.delete("bad-lookup.md");
+		// Full-scan path: one throwing lookup among healthy notes.
+		app.throwOnLookup.add("bad-lookup.md");
+		await svc.validateVault();
+		expect(svc.getState().fileErrors?.["bad-lookup.md"]).toContain(
+			"Could not check",
+		);
+		expect(svc.getState().noteOutcomes?.["bad-lookup.md"]?.kind).toBe("error");
+		expect(svc.getState().lastRunStatus).toBe("partial");
+		expect(svc.getState().noteOutcomes?.["ok.md"]?.kind).toBe("valid");
+	});
+
+	test("summary covers every run state", async () => {
+		const app = new ScanApp();
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		expect(svc.getValidationSummary().status).toBe("not-validated");
+
+		app.addNote("a.md", {});
+		await svc.validateVault();
+		expect(svc.getValidationSummary().status).toBe("issues");
+
+		app.setCache("a.md", { frontmatter: { bb: 1 }, tags: [] });
+		svc.validateFile(app.files.get("a.md")!.file);
+		await svc.validateVault();
+		expect(svc.getValidationSummary().status).toBe("clean");
+
+		app.setCache("a.md", null);
+		svc.validateFile(app.files.get("a.md")!.file);
+		expect(svc.getValidationSummary().status).toBe("partial");
+
+		app.setCache("a.md", { frontmatter: { bb: 1 }, tags: [] });
+		svc.retryPendingFile(app.files.get("a.md")!.file);
+		app.schemaContents = GOOD_A;
+		await svc.reloadConfig();
+		// Gen-2 config, gen-1 outcomes retained: stale, not clean.
+		expect(svc.getValidationSummary().status).toBe("stale");
+
+		app.schemaContents = "{not json";
+		await svc.reloadConfig();
+		expect(svc.getValidationSummary().status).toBe("config-error");
+
+		app.schemaContents = JSON.stringify({ version: 1, rules: [] });
+		await svc.reloadConfig();
+		expect(svc.getValidationSummary().status).toBe("empty");
+	});
+
+	test("incremental work agrees with a fresh scan without repair", async () => {
+		const seed: Array<[string, Record<string, unknown> | null]> = [];
+		for (let i = 0; i < 20; i++) {
+			seed.push([`k${i}.md`, i % 4 === 0 ? {} : { bb: i }]);
+		}
+		const build = () => {
+			const app = new ScanApp();
+			for (const [p, fm] of seed) app.addNote(p, fm);
+			return app;
+		};
+		// Service A: only incremental event operations, never a full scan.
+		const appA = build();
+		const svcA = new ValidationService(appA as unknown as never, () => "schema.json");
+		await svcA.reloadConfig();
+		// Break k1, fix k4, delete k8, rename k12, observe-only recreate k16.
+		appA.setCache("k1.md", { frontmatter: {}, tags: [] });
+		svcA.validateFile(appA.files.get("k1.md")!.file);
+		appA.setCache("k4.md", { frontmatter: { bb: 4 }, tags: [] });
+		svcA.validateFile(appA.files.get("k4.md")!.file);
+		appA.deleteNote("k8.md");
+		svcA.removeFile("k8.md");
+		const k12r = new MockTFile("k12r.md", "k12r", "md");
+		const k12entry = appA.files.get("k12.md")!;
+		appA.files.delete("k12.md");
+		appA.files.set("k12r.md", { file: k12r, cache: k12entry.cache });
+		svcA.renameFile("k12.md", k12r);
+		appA.deleteNote("k16.md");
+		svcA.removeFile("k16.md");
+		const k16new = new MockTFile("k16.md", "k16", "md");
+		appA.files.set("k16.md", {
+			file: k16new,
+			cache: { frontmatter: { bb: 16 }, tags: [] },
+		});
+		svcA.noteObserved(k16new);
+		// Fresh service B over the identical final content, with a scan.
+		const appB = build();
+		appB.setCache("k1.md", { frontmatter: {}, tags: [] });
+		appB.setCache("k4.md", { frontmatter: { bb: 4 }, tags: [] });
+		appB.deleteNote("k8.md");
+		appB.files.delete("k12.md");
+		appB.files.set("k12r.md", { file: k12r, cache: k12entry.cache });
+		appB.deleteNote("k16.md");
+		appB.files.set("k16.md", {
+			file: k16new,
+			cache: { frontmatter: { bb: 16 }, tags: [] },
+		});
+		const svcB = new ValidationService(appB as unknown as never, () => "schema.json");
+		await svcB.reloadConfig();
+		await svcB.validateVault();
+
+		const a = svcA.getState();
+		const b = svcB.getState();
+		// Every issue A reports must be real in B.
+		for (const [p, list] of Object.entries(a.issuesByFile)) {
+			expect(list.map((i) => i.ruleId).sort()).toEqual(
+				(b.issuesByFile[p] ?? []).map((i) => i.ruleId).sort(),
+			);
+		}
+		// Every evaluated A outcome must match B's outcome kind.
+		for (const [p, o] of Object.entries(a.noteOutcomes ?? {})) {
+			expect(b.noteOutcomes?.[p]?.kind).toBe(o.kind);
+		}
+		// A must hold nothing for deleted paths or the old config.
+		expect(a.issuesByFile["k8.md"]).toBeUndefined();
+		expect(a.noteOutcomes?.["k12.md"]).toBeUndefined();
+		expect(svcA.getConfigGeneration()).toBe(svcB.getConfigGeneration());
+		// k16 was observed but never evaluated on A: honestly absent there.
+		expect(a.noteOutcomes?.["k16.md"]).toBeUndefined();
+		expect(b.noteOutcomes?.["k16.md"]?.kind).toBe("valid");
 	});
 });

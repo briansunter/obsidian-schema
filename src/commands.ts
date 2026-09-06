@@ -144,7 +144,17 @@ export function registerCommands(deps: CommandDeps): void {
 							"No usable schema config found — check the results view for details.",
 						);
 					} else {
-						service.validateFile(file);
+						// Re-resolve after the await: the note may have been
+						// deleted or replaced while configuration loaded (C03).
+						const current =
+							plugin.app.vault.getAbstractFileByPath(file.path);
+						if (current !== file) {
+							new Notice(
+								"The note changed before validation could run — nothing was validated.",
+							);
+						} else {
+							service.validateFile(file);
+						}
 					}
 					await activateResultsView(plugin);
 				} catch (err) {

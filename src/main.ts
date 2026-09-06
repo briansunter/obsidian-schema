@@ -178,40 +178,63 @@ export default class SchemaPlugin extends Plugin {
 
 	private updateStatusBar(): void {
 		if (!this.statusBarEl) return;
-		const state = this.service.getState();
-		if (state.isRunning) {
-			this.statusBarEl.setText("Schemas: validating…");
-			return;
+		const summary = this.service.getValidationSummary();
+		switch (summary.status) {
+			case "validating":
+				this.statusBarEl.setText("Schemas: validating…");
+				return;
+			case "config-error":
+				this.statusBarEl.setText("Schemas: config error");
+				return;
+			case "setup":
+				this.statusBarEl.setText("Schemas: no schema file");
+				return;
+			case "empty":
+				this.statusBarEl.setText("Schemas: no rules");
+				return;
+			case "not-validated":
+				this.statusBarEl.setText("Schemas: not validated");
+				return;
+			case "failed":
+				this.statusBarEl.setText(
+					`Schemas: validation failed (${summary.issueCount} ${summary.issueCount === 1 ? "issue" : "issues"})`,
+				);
+				return;
+			case "stale":
+				this.statusBarEl.setText(
+					`Schemas: stale — revalidate (${summary.issueCount} ${summary.issueCount === 1 ? "issue" : "issues"})`,
+				);
+				return;
+			case "partial":
+			case "issues":
+			case "clean": {
+				const count = summary.issueCount;
+				let text = `Schemas: ${count} ${count === 1 ? "issue" : "issues"}`;
+				if (summary.pendingCount > 0) text += ` · ${summary.pendingCount} waiting`;
+				if (summary.errorCount > 0) {
+					text += ` · ${summary.errorCount} error${summary.errorCount === 1 ? "" : "s"}`;
+				}
+				if (summary.status === "partial" && summary.pendingCount === 0 && summary.errorCount === 0) {
+					text += " · partial";
+				}
+				this.statusBarEl.setText(text);
+				return;
+			}
 		}
-		if (this.service.hasConfigErrors()) {
-			this.statusBarEl.setText("Schemas: config error");
-			return;
-		}
-		if (
-			state.lastRunStatus === "not-run" &&
-			Object.keys(state.noteOutcomes ?? {}).length === 0
-		) {
-			this.statusBarEl.setText("Schemas: not validated");
-			return;
-		}
-		const count = this.service.totalIssueCount();
-		const pending = (state.pendingFiles ?? []).length;
-		const fileErrs = Object.keys(state.fileErrors ?? {}).length;
-		let text = `Schemas: ${count} ${count === 1 ? "issue" : "issues"}`;
-		if (pending > 0) text += ` · ${pending} waiting`;
-		if (fileErrs > 0) text += ` · ${fileErrs} error${fileErrs === 1 ? "" : "s"}`;
-		this.statusBarEl.setText(text);
 	}
 
 	/**
-	 * Ordinary note change (metadata/contents/create). Completing already
-	 * requested pending validation always runs; starting new automatic
-	 * validation respects the user's setting.
+	 * Ordinary note change (metadata/contents/create). Lifecycle observation
+	 * always runs so the service recognizes creations and restorations;
+	 * completing already requested pending validation always runs; starting
+	 * new automatic validation respects the user's setting.
 	 */
 	private handleNoteEvent(file: TFile): void {
+		if (file.path === this.settings.schemaPath) return;
 		if (!isEligibleNote(file.path, this.settings.schemaPath, file.extension)) {
 			return;
 		}
+		this.service.noteObserved(file);
 		const pending = this.service.getState().pendingFiles ?? [];
 		if (pending.includes(file.path)) {
 			try {
