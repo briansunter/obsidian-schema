@@ -73,6 +73,6 @@ export interface ValidationState {
 	lastRunStatus?: 'ok'|'partial'|'failed'|'not-run';
 	lastCompletedGeneration?: number;
 	configGeneration?: number;
-	configStatus?: 'missing'|'loading'|'ready'|'invalid'|'error';
+	configStatus?: 'missing'|'loading'|'ready'|'empty'|'invalid'|'error';
 	startupValidation?: 'enabled'|'disabled'|'completed';
 }

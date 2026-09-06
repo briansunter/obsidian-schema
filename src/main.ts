@@ -11,6 +11,7 @@ import {
 	type SchemaPluginSettings,
 	SchemaSettingTab,
 } from "./settings";
+import { ConfigReloadCoordinator } from "./reload-coordinator";
 import { ValidationService } from "./validation-service";
 import {
 	SCHEMA_RESULTS_VIEW_TYPE,
@@ -44,6 +45,23 @@ export default class SchemaPlugin extends Plugin {
 	private fileValidators = new Map<string, Debouncer<[TFile], void>>();
 	private debouncedReload: Debouncer<[], void> | null = null;
 	private unsubscribeStatusBar: (() => void) | null = null;
+	/**
+	 * Applies saved schema-path changes. Owned by the plugin — not the
+	 * settings panel — so closing settings cannot cancel a required reload.
+	 */
+	private readonly configReload = new ConfigReloadCoordinator(() => {
+		this.reloadAndValidate("schema path changed");
+	}, 600);
+
+	/** Debounced; rapid path keystrokes collapse into one reload. */
+	requestConfigReload(): void {
+		this.configReload.request();
+	}
+
+	/** Apply a pending saved-path reload now (settings hide). */
+	flushConfigReload(): void {
+		this.configReload.flush();
+	}
 
 	async onload() {
 		await this.loadSettings();
@@ -106,6 +124,7 @@ export default class SchemaPlugin extends Plugin {
 		this.disposeFileValidators();
 		this.debouncedReload?.cancel();
 		this.debouncedReload = null;
+		this.configReload.cancel();
 		this.unsubscribeStatusBar?.();
 		this.unsubscribeStatusBar = null;
 		if (this.service) {
@@ -169,9 +188,34 @@ export default class SchemaPlugin extends Plugin {
 			return;
 		}
 		const count = this.service.totalIssueCount();
-		this.statusBarEl.setText(
-			`Schemas: ${count} ${count === 1 ? "issue" : "issues"}`,
-		);
+		const pending = (state.pendingFiles ?? []).length;
+		const fileErrs = Object.keys(state.fileErrors ?? {}).length;
+		let text = `Schemas: ${count} ${count === 1 ? "issue" : "issues"}`;
+		if (pending > 0) text += ` · ${pending} waiting`;
+		if (fileErrs > 0) text += ` · ${fileErrs} error${fileErrs === 1 ? "" : "s"}`;
+		this.statusBarEl.setText(text);
+	}
+
+	/**
+	 * Ordinary note change (metadata/contents/create). Completing already
+	 * requested pending validation always runs; starting new automatic
+	 * validation respects the user's setting.
+	 */
+	private handleNoteEvent(file: TFile): void {
+		if (!isEligibleNote(file.path, this.settings.schemaPath, file.extension)) {
+			return;
+		}
+		const pending = this.service.getState().pendingFiles ?? [];
+		if (pending.includes(file.path)) {
+			try {
+				this.service.retryPendingFile(file);
+			} catch (err) {
+				console.error("note-schema: retryPendingFile failed", err);
+			}
+			return;
+		}
+		if (!this.settings.validateOnMetadataChange) return;
+		this.getValidator(file.path)(file);
 	}
 
 	private reloadAndValidate(reason: string): void {
@@ -229,12 +273,7 @@ export default class SchemaPlugin extends Plugin {
 	}
 
 	private removeDescendantIssues(folder: string): void {
-		const issuesByFile = this.service.getState().issuesByFile;
-		for (const key of Object.keys(issuesByFile)) {
-			if (isSameOrDescendant(key, folder)) {
-				this.service.removeFile(key);
-			}
-		}
+		this.service.removeFolder(folder);
 	}
 
 	private disposeFileValidators(): void {
@@ -257,14 +296,8 @@ export default class SchemaPlugin extends Plugin {
 
 		this.registerEvent(
 			this.app.metadataCache.on("changed", (file) => {
-				if (!this.settings.validateOnMetadataChange) return;
 				if (!(file instanceof TFile)) return;
-				if (
-					!isEligibleNote(file.path, this.settings.schemaPath, file.extension)
-				) {
-					return;
-				}
-				this.getValidator(file.path)(file);
+				this.handleNoteEvent(file);
 			}),
 		);
 
@@ -275,12 +308,7 @@ export default class SchemaPlugin extends Plugin {
 					debouncedReload();
 					return;
 				}
-				if (
-					!isEligibleNote(file.path, this.settings.schemaPath, file.extension)
-				) {
-					return;
-				}
-				this.getValidator(file.path)(file);
+				this.handleNoteEvent(file);
 			}),
 		);
 
@@ -292,12 +320,7 @@ export default class SchemaPlugin extends Plugin {
 					debouncedReload();
 					return;
 				}
-				if (
-					!isEligibleNote(file.path, this.settings.schemaPath, file.extension)
-				) {
-					return;
-				}
-				this.getValidator(file.path)(file);
+				this.handleNoteEvent(file);
 			}),
 		);
 

@@ -18,9 +18,15 @@ jobs:
               with:
                   persist-credentials: false
             - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.0
 
             - run: bun install --frozen-lockfile
+            # Same verification gate as ordinary CI: never publish a release
+            # that fails type-check, lint, or tests.
             - run: bun run build
+            - run: bun run lint
+            - run: bun test
 
             - name: Validate release artifacts
               env:

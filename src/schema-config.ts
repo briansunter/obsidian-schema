@@ -79,8 +79,8 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 			continue;
 		}
 
-		if (typeof raw.id !== "string" || raw.id.length === 0) {
-			issues.push({message: "Rule is missing required string field \"id\".", path: rulePath});
+		if (typeof raw.id !== "string" || raw.id.trim().length === 0) {
+			issues.push({message: "Rule is missing required non-blank string field \"id\".", path: rulePath});
 			continue;
 		}
 
@@ -90,9 +90,9 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 		}
 		seenIds.add(raw.id);
 
-		if (typeof raw.name !== "string" || raw.name.length === 0) {
+		if (typeof raw.name !== "string" || raw.name.trim().length === 0) {
 			issues.push({
-				message: `Rule "${raw.id}" is missing required string field "name".`,
+				message: `Rule "${raw.id}" is missing required non-blank string field "name".`,
 				path: `${rulePath}.name`,
 			});
 			continue;

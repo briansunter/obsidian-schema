@@ -302,27 +302,22 @@ describe("ValidationService — full vault scan", () => {
 		expect(states[states.length - 1]).toBe(false);
 	});
 
-	test("concurrent validateVault calls coalesce (second run is chained, not overlapped)", async () => {
-		app.addFile("a.md", { frontmatter: { tags: ["project"] } });
-		// Count full scans by observing isRunning false->true transitions.
-		let scanStarts = 0;
-		let wasRunning = false;
-		const unsub = service.subscribe(() => {
-			const running = service.getState().isRunning;
-			if (running && !wasRunning) scanStarts++;
-			wasRunning = running;
-		});
+	test("concurrent validateVault calls coalesce and both promises await completion", async () => {
+		// 55 notes cross the 50-note batch boundary, so the first scan yields
+		// and the second call genuinely overlaps it (queues) instead of
+		// running sequentially after a synchronous scan.
+		for (let i = 0; i < 55; i++) {
+			app.addFile(`n${i}.md`, { frontmatter: { tags: ["project"] } });
+		}
+		const before = service.getCompletedScanCount();
 		const a = service.validateVault();
 		const b = service.validateVault();
 		await Promise.all([a, b]);
-		// Chained follow-up run resolves on a later microtask/timer; flush it.
-		await new Promise((r) => setTimeout(r, 10));
-		unsub();
+		// Exactly 2 scans: the initial run plus one coalesced follow-up that
+		// every queued caller awaited — never parallel scans, never more.
+		expect(service.getCompletedScanCount() - before).toBe(2);
 		expect(service.getState().isRunning).toBe(false);
 		expect(service.totalIssueCount()).toBeGreaterThan(0);
-		// Exactly 2 scans: the initial run plus one chained follow-up — never
-		// more, proving overlap coalesces instead of spawning parallel scans.
-		expect(scanStarts).toBe(2);
 	});
 });
 

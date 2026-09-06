@@ -147,13 +147,20 @@ function callSyncValidator(
 	return !!result;
 }
 
-export function validateNote(args: {
+export interface EvaluationResult {
+	/** Ids of enabled rules whose selector matched (assertion may still pass). */
+	matchedRuleIds: string[];
+	issues: RichValidationIssue[];
+}
+
+export function evaluateNote(args: {
 	data: NoteValidationData;
 	rules: CompiledRule[];
 	filePath: string;
-}): RichValidationIssue[] {
+}): EvaluationResult {
 	const { data, rules, filePath } = args;
 	const issues: RichValidationIssue[] = [];
+	const matchedRuleIds: string[] = [];
 
 	for (const compiled of rules) {
 		if (compiled.rule.enabled === false) continue;
@@ -166,6 +173,7 @@ export function validateNote(args: {
 			);
 			if (!matches) continue;
 		}
+		matchedRuleIds.push(compiled.rule.id);
 
 		const ok = callSyncValidator(
 			compiled.schema,
@@ -190,5 +198,13 @@ export function validateNote(args: {
 		}
 	}
 
-	return issues;
+	return { matchedRuleIds, issues };
+}
+
+export function validateNote(args: {
+	data: NoteValidationData;
+	rules: CompiledRule[];
+	filePath: string;
+}): RichValidationIssue[] {
+	return evaluateNote(args).issues;
 }

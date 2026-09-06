@@ -1,4 +1,4 @@
-import { type App, type ButtonComponent, type Debouncer, Notice, PluginSettingTab, Setting, TFile, debounce } from "obsidian";
+import { type App, type ButtonComponent, Notice, PluginSettingTab, Setting, TFile } from "obsidian";
 import type SchemaPlugin from "./main";
 import { createExampleSchemaFile, openSchemaFile } from "./commands";
 
@@ -58,9 +58,15 @@ export function parseSettings(raw: unknown): SchemaPluginSettings {
 	};
 }
 
+/**
+ * Applies a saved configuration change (e.g. a new schema path) without
+ * depending on the settings panel lifecycle. Re-exported here for
+ * convenience; see `./reload-coordinator`.
+ */
+export { ConfigReloadCoordinator } from "./reload-coordinator";
+
 export class SchemaSettingTab extends PluginSettingTab {
 	plugin: SchemaPlugin;
-	private debouncedReloadAndValidate: Debouncer<[], void> | null = null;
 
 	constructor(app: App, plugin: SchemaPlugin) {
 		super(app, plugin);
@@ -68,23 +74,15 @@ export class SchemaSettingTab extends PluginSettingTab {
 	}
 
 	hide(): void {
-		this.debouncedReloadAndValidate?.cancel();
+		// A saved path change must converge even when the panel closes
+		// before the debounce fires — flush, don't drop, the model update.
+		this.plugin.flushConfigReload();
 		super.hide();
 	}
 
 	display(): void {
 		const { containerEl } = this;
-		// Cancel any debouncer from a previous display() run before clearing.
-		this.debouncedReloadAndValidate?.cancel();
 		containerEl.empty();
-
-		// debounce the expensive reload+validate so rapid keystrokes don't trigger repeated full-vault scans
-		const debouncedReloadAndValidate = debounce(
-			() => void this.plugin.service.refresh(),
-			600,
-			true,
-		);
-		this.debouncedReloadAndValidate = debouncedReloadAndValidate;
 
 		let openBtn: ButtonComponent | null = null;
 		let createBtn: ButtonComponent | null = null;
@@ -107,7 +105,9 @@ export class SchemaSettingTab extends PluginSettingTab {
 						this.plugin.settings.schemaPath = normalizeSchemaPath(value);
 						await this.plugin.saveSettings();
 						updateFileButtons(this.plugin.settings.schemaPath);
-						debouncedReloadAndValidate();
+						// Owned by the plugin, not the panel: rapid keystrokes
+						// debounce, and hide() flushes a saved change.
+						this.plugin.requestConfigReload();
 					}),
 			);
 

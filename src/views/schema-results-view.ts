@@ -135,6 +135,12 @@ export class SchemaResultsView extends ItemView {
 		if (hasConfigStatusError || state.configIssues.length > 0) {
 			this.renderConfigErrors(root, state.configIssues);
 		}
+		if (configStatus === "empty") {
+			const empty = root.createDiv({ cls: "note-schema-empty" });
+			empty.setText("Schema file has no rules. Add a rule to start validating.");
+			this.restoreFocus(root, focusAriaLabel, focusId);
+			return;
+		}
 
 		if (this.viewScope === "current") {
 			this.renderCurrentScope(root, state);
@@ -196,7 +202,9 @@ export class SchemaResultsView extends ItemView {
 		}
 		const outcome = state.noteOutcomes?.[current];
 		const empty = root.createDiv({ cls: "note-schema-empty" });
-		if (!outcome || outcome.kind === "unmatched") {
+		if (!outcome) {
+			empty.setText("Not checked yet. Run validation to check this note.");
+		} else if (outcome.kind === "unmatched") {
 			empty.setText("No rules matched this note.");
 		} else if (outcome.kind === "pending") {
 			empty.setText("Waiting for metadata…");
@@ -223,9 +231,13 @@ export class SchemaResultsView extends ItemView {
 			state.configIssues.length === 0
 		) {
 			const empty = root.createDiv({ cls: "note-schema-empty" });
-			empty.setText(
-				state.isRunning ? "Validating…" : "No schema issues found.",
-			);
+			if (state.isRunning) {
+				empty.setText("Validating…");
+			} else if (state.lastRunStatus === "not-run") {
+				empty.setText("Not validated yet. Run validation to check notes.");
+			} else {
+				empty.setText("No schema issues found.");
+			}
 			return;
 		}
 
