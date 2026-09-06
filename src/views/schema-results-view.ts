@@ -196,14 +196,26 @@ export class SchemaResultsView extends ItemView {
 			return;
 		}
 		const issues = state.issuesByFile[current] ?? [];
+		const outcome = state.noteOutcomes?.[current];
+		// An outcome stamped with an older configuration must never read as
+		// current: the rules that produced it are no longer in force.
+		const outcomeIsStale =
+			outcome?.configGeneration !== undefined &&
+			state.configGeneration !== undefined &&
+			outcome.configGeneration !== state.configGeneration;
 		if (issues.length > 0) {
 			this.renderFileGroup(root, current, issues);
+			if (outcomeIsStale) {
+				const stale = root.createDiv({ cls: "note-schema-empty" });
+				stale.setText("Checked against an older schema. Revalidate to update.");
+			}
 			return;
 		}
-		const outcome = state.noteOutcomes?.[current];
 		const empty = root.createDiv({ cls: "note-schema-empty" });
 		if (!outcome) {
 			empty.setText("Not checked yet. Run validation to check this note.");
+		} else if (outcomeIsStale) {
+			empty.setText("Checked against an older schema. Revalidate to update.");
 		} else if (outcome.kind === "unmatched") {
 			empty.setText("No rules matched this note.");
 		} else if (outcome.kind === "pending") {

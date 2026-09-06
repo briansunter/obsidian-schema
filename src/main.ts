@@ -187,6 +187,13 @@ export default class SchemaPlugin extends Plugin {
 			this.statusBarEl.setText("Schemas: config error");
 			return;
 		}
+		if (
+			state.lastRunStatus === "not-run" &&
+			Object.keys(state.noteOutcomes ?? {}).length === 0
+		) {
+			this.statusBarEl.setText("Schemas: not validated");
+			return;
+		}
 		const count = this.service.totalIssueCount();
 		const pending = (state.pendingFiles ?? []).length;
 		const fileErrs = Object.keys(state.fileErrors ?? {}).length;

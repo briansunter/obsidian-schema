@@ -231,9 +231,18 @@ describe("audit regressions", () => {
 		const f2 = mk("2.md");
 		const f3 = mk("3.md");
 		const visited: string[] = [];
+		const byPath = new Map<string, TFile>([
+			["s.json", mk("s.json")],
+			["1.md", f1],
+			["2.md", f2],
+			["3.md", f3],
+		]);
 		const fake = {
 			vault: {
-				getAbstractFileByPath: (p: string) => (p === "s.json" ? mk("s.json") : null),
+				// Coherent vault: every listed markdown file resolves, as in
+				// a real host. (The admission gate rechecks existence, so a
+				// null return here would skip the candidate entirely.)
+				getAbstractFileByPath: (p: string) => byPath.get(p) ?? null,
 				getMarkdownFiles: () => [f1, f2, f3],
 				read: async () => EXAMPLE_SCHEMA_FILE_CONTENTS,
 			},
@@ -354,7 +363,19 @@ class ScanApp {
 
 	get metadataCache() {
 		return {
-			getFileCache: (file: TFile) => this.files.get(file.path)?.cache ?? null,
+			getFileCache: (file: TFile) => {
+				const cache = this.files.get(file.path)?.cache ?? null;
+				if (
+					cache !== null &&
+					typeof cache === "object" &&
+					"__throw" in (cache as Record<string, unknown>)
+				) {
+					throw new Error(
+						String((cache as Record<string, unknown>).__throw),
+					);
+				}
+				return cache;
+			},
 		};
 	}
 }
@@ -666,34 +687,332 @@ describe("follow-up regressions — async branches and coordinator", () => {
 	});
 
 	test("removeFolder clears issues, errors, outcomes, and pending", async () => {
-		const { app, svc } = await makeScannedService(3);
-		app.setCache("n0.md", { frontmatter: {}, tags: [] });
-		svc.validateFile(app.files.get("n0.md")!.file);
-		expect(svc.getState().issuesByFile["n0.md"]).toBeDefined();
-		app.setCache("n1.md", null);
-		svc.validateFile(app.files.get("n1.md")!.file);
-		expect(svc.getState().pendingFiles).toContain("n1.md");
-		svc.removeFile("n0.md");
-		svc.removeFile("n1.md");
-		svc.removeFile("n2.md");
-		expect(svc.getState().issuesByFile).toEqual({});
-		expect(svc.getState().fileErrors ?? {}).toEqual({});
-		expect(svc.getState().noteOutcomes ?? {}).toEqual({});
-		expect(svc.getState().pendingFiles ?? []).toEqual([]);
+		const app = new ScanApp();
+		app.addNote("gone/bad.md", {});
+		app.addNote("gone/err.md", { bb: 1 });
+		app.addNote("gone/wait.md", { bb: 1 });
+		app.addNote("stays/ok.md", { bb: 1 });
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		svc.validateFile(app.files.get("gone/bad.md")!.file);
+		expect(svc.getState().issuesByFile["gone/bad.md"]).toBeDefined();
+		app.setCache("gone/err.md", { __throw: "cache boom" });
+		svc.validateFile(app.files.get("gone/err.md")!.file);
+		expect(svc.getState().fileErrors?.["gone/err.md"]).toContain("cache boom");
+		expect(svc.getState().noteOutcomes?.["gone/err.md"]?.kind).toBe("error");
+		app.setCache("gone/err.md", { frontmatter: { bb: 1 }, tags: [] });
+		app.setCache("gone/wait.md", null);
+		svc.validateFile(app.files.get("gone/wait.md")!.file);
+		expect(svc.getState().pendingFiles).toContain("gone/wait.md");
+		svc.validateFile(app.files.get("stays/ok.md")!.file);
+		svc.removeFolder("gone");
+		for (const p of ["gone/bad.md", "gone/err.md", "gone/wait.md"]) {
+			expect(svc.getState().issuesByFile[p]).toBeUndefined();
+			expect(svc.getState().fileErrors?.[p]).toBeUndefined();
+			expect(svc.getState().noteOutcomes?.[p]).toBeUndefined();
+			expect(svc.getState().pendingFiles ?? []).not.toContain(p);
+		}
+		expect(svc.getState().noteOutcomes?.["stays/ok.md"]?.kind).toBe("valid");
 	});
 
 	test("removeFolder drops a whole subtree at once", async () => {
 		const app = new ScanApp();
 		app.addNote("docs/a.md", { bb: 1 });
 		app.addNote("docs/b.md", {});
+		app.addNote("docs/err.md", { bb: 1 });
 		app.addNote("other/c.md", {});
 		const svc = new ValidationService(app as unknown as never, () => "schema.json");
 		await svc.reloadConfig();
+		// Seed a runtime error outcome inside the subtree before the scan.
+		app.setCache("docs/err.md", { __throw: "seed boom" });
+		svc.validateFile(app.files.get("docs/err.md")!.file);
+		app.setCache("docs/err.md", { frontmatter: { bb: 1 }, tags: [] });
 		await svc.validateVault();
 		expect(svc.getState().issuesByFile["docs/b.md"]).toBeDefined();
 		svc.removeFolder("docs");
 		expect(svc.getState().issuesByFile["docs/b.md"]).toBeUndefined();
 		expect(svc.getState().noteOutcomes?.["docs/a.md"]).toBeUndefined();
+		expect(svc.getState().noteOutcomes?.["docs/err.md"]).toBeUndefined();
+		expect(svc.getState().fileErrors?.["docs/err.md"]).toBeUndefined();
 		expect(svc.getState().noteOutcomes?.["other/c.md"]?.kind).toBe("invalid");
+	});
+});
+
+describe("scan races across batch positions", () => {
+	// Positions relative to the 50-note batch boundary: already read (n0),
+	// next to be read (n50), and deep in the second batch (n54).
+	const POSITIONS = [
+		{ name: "read", note: "n0.md" },
+		{ name: "next", note: "n50.md" },
+		{ name: "later", note: "n54.md" },
+	];
+
+	for (const { name, note } of POSITIONS) {
+		test(`edit while paused (${name}): newer issue survives`, async () => {
+			const { app, svc } = await makeScannedService(55);
+			const scan = await startPausedScan(svc);
+			app.setCache(note, { frontmatter: {}, tags: [] });
+			svc.validateFile(app.files.get(note)!.file);
+			scan.release();
+			await scan.done;
+			expect(svc.getState().issuesByFile[note]?.[0]?.ruleId).toBe("rb");
+			expect(svc.getState().noteOutcomes?.[note]?.kind).toBe("invalid");
+		});
+
+		test(`delete while paused (${name}): absent from every category`, async () => {
+			const { app, svc } = await makeScannedService(55);
+			const scan = await startPausedScan(svc);
+			app.deleteNote(note);
+			svc.removeFile(note);
+			scan.release();
+			await scan.done;
+			const state = svc.getState();
+			expect(state.issuesByFile[note]).toBeUndefined();
+			expect(state.fileErrors?.[note]).toBeUndefined();
+			expect(state.noteOutcomes?.[note]).toBeUndefined();
+			expect(state.pendingFiles ?? []).not.toContain(note);
+		});
+
+		test(`rename while paused (${name}): old gone, new kept`, async () => {
+			const { app, svc } = await makeScannedService(55);
+			app.setCache(note, { frontmatter: {}, tags: [] });
+			svc.validateFile(app.files.get(note)!.file);
+			const scan = await startPausedScan(svc);
+			const target = note.replace(".md", "-moved.md");
+			const renamed = new MockTFile(target, target.replace(".md", ""), "md");
+			const entry = app.files.get(note)!;
+			app.files.delete(note);
+			app.files.set(target, { file: renamed, cache: entry.cache });
+			svc.renameFile(note, renamed);
+			scan.release();
+			await scan.done;
+			expect(svc.getState().issuesByFile[note]).toBeUndefined();
+			expect(svc.getState().noteOutcomes?.[note]).toBeUndefined();
+			expect(svc.getState().issuesByFile[target]?.[0]?.ruleId).toBe("rb");
+		});
+	}
+
+	test("B01 delete of unread note: never recorded, even as pending", async () => {
+		const { app, svc } = await makeScannedService(55);
+		const scan = await startPausedScan(svc);
+		// n50 sits in the second batch: unread when deleted.
+		app.deleteNote("n50.md");
+		svc.removeFile("n50.md");
+		scan.release();
+		await scan.done;
+		const state = svc.getState();
+		expect(state.issuesByFile["n50.md"]).toBeUndefined();
+		expect(state.fileErrors?.["n50.md"]).toBeUndefined();
+		expect(state.noteOutcomes?.["n50.md"]).toBeUndefined();
+		expect(state.pendingFiles ?? []).not.toContain("n50.md");
+		expect(state.lastRunStatus).toBe("ok");
+	});
+
+	test("B02 folder deleted mid-scan: subtree never republished", async () => {
+		const app = new ScanApp();
+		for (let i = 0; i < 51; i++) {
+			app.addNote(`docs/n${i}.md`, {});
+		}
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		const scan = await startPausedScan(svc);
+		// Folder-only event sequence: no per-file child events.
+		for (const path of [...app.files.keys()]) app.deleteNote(path);
+		svc.removeFolder("docs");
+		scan.release();
+		await scan.done;
+		const state = svc.getState();
+		expect(Object.keys(state.issuesByFile)).toEqual([]);
+		expect(Object.keys(state.noteOutcomes ?? {})).toEqual([]);
+		expect(Object.keys(state.fileErrors ?? {})).toEqual([]);
+		expect(state.pendingFiles ?? []).toEqual([]);
+	});
+
+	test("B03a rename to .txt via mutated object: not validated", async () => {
+		const { app, svc } = await makeScannedService(55);
+		const scan = await startPausedScan(svc);
+		// Same vault object, new identity: extension no longer markdown.
+		const entry = app.files.get("n50.md")!;
+		(entry.file as { path: string }).path = "n50.txt";
+		(entry.file as { extension: string }).extension = "txt";
+		app.files.delete("n50.md");
+		app.files.set("n50.txt", entry);
+		svc.removeFile("n50.md");
+		scan.release();
+		await scan.done;
+		const state = svc.getState();
+		expect(state.issuesByFile["n50.md"]).toBeUndefined();
+		expect(state.issuesByFile["n50.txt"]).toBeUndefined();
+		expect(state.noteOutcomes?.["n50.txt"]).toBeUndefined();
+	});
+
+	test("B03b rename to .txt via replacement object: not validated", async () => {
+		const { app, svc } = await makeScannedService(55);
+		const scan = await startPausedScan(svc);
+		const replacement = new MockTFile("n50.txt", "n50", "txt");
+		app.files.delete("n50.md");
+		app.files.set("n50.txt", {
+			file: replacement,
+			cache: { frontmatter: {}, tags: [] },
+		});
+		svc.removeFile("n50.md");
+		scan.release();
+		await scan.done;
+		const state = svc.getState();
+		expect(state.issuesByFile["n50.md"]).toBeUndefined();
+		expect(state.issuesByFile["n50.txt"]).toBeUndefined();
+		expect(state.noteOutcomes?.["n50.txt"]).toBeUndefined();
+	});
+
+	test("B04 refresh after path becomes excluded: old results removed", async () => {
+		const app = new ScanApp();
+		app.addNote("rules.md", { tags: ["project"], status: "x" });
+		const { EXAMPLE_SCHEMA_FILE_CONTENTS } = await import("../schema-config");
+		app.schemaContents = EXAMPLE_SCHEMA_FILE_CONTENTS;
+		let schemaPath = "schema.json";
+		const svc = new ValidationService(app as unknown as never, () => schemaPath);
+		await svc.reloadConfig();
+		// rules.md is an ordinary note here: project tag matches, but the
+		// example project schema is satisfied (status+owner present?) — force
+		// an issue by dropping owner.
+		app.setCache("rules.md", {
+			frontmatter: { tags: ["project"], status: "active" },
+			tags: [],
+		});
+		svc.validateFile(app.files.get("rules.md")!.file);
+		expect(svc.getState().issuesByFile["rules.md"]).toBeDefined();
+		expect(svc.getState().noteOutcomes?.["rules.md"]?.configGeneration).toBe(1);
+		// Now the configured schema path IS rules.md: refresh must exclude it
+		// and must not re-import its generation-1 issues.
+		schemaPath = "rules.md";
+		await svc.refresh();
+		expect(svc.getConfigGeneration()).toBe(2);
+		expect(svc.getState().issuesByFile["rules.md"]).toBeUndefined();
+		expect(svc.getState().noteOutcomes?.["rules.md"]).toBeUndefined();
+	});
+});
+
+describe("scan failure propagation", () => {
+	test("B05 queued caller rejects when the scan fails", async () => {
+		const { app, svc } = await makeScannedService(55);
+		void app;
+		svc.setYieldScheduler(() => Promise.reject(new Error("yield boom")));
+		const a = svc.validateVault();
+		const b = svc.validateVault();
+		// try/catch rather than expect().rejects (Bun 1.4 misattributes
+		// rejections already in flight through waiter plumbing).
+		try {
+			await a;
+			expect.unreachable("first caller should reject");
+		} catch (err) {
+			expect((err as Error).message).toBe("yield boom");
+		}
+		try {
+			await b;
+			expect.unreachable("queued caller should reject, not succeed");
+		} catch (err) {
+			expect((err as Error).message).toBe("yield boom");
+		}
+		expect(svc.getCompletedScanCount()).toBe(0);
+		expect(svc.getState().lastRunStatus).toBe("failed");
+		expect(svc.getState().pendingFiles ?? []).toEqual([]);
+		expect(svc.getState().isRunning).toBe(false);
+		// The service recovers: a later scan works.
+		svc.setYieldScheduler(() => new Promise<void>((r) => setTimeout(r, 0)));
+		await svc.validateVault();
+		expect(svc.getCompletedScanCount()).toBe(1);
+		expect(svc.getState().lastRunStatus).toBe("ok");
+	});
+});
+
+describe("staleness disclosure and agreement", () => {
+	test("B06 retained old-generation outcomes are detectable as stale", async () => {
+		const app = new DeferredApp();
+		app.addFile("schema.json", undefined, { frontmatter: {}, tags: [] });
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		const first = svc.reloadConfig();
+		app.readResolvers.at(-1)!.resolve(GOOD_A);
+		await first;
+		const note = new MockTFile("x.md", "x", "md");
+		app.files.set("x.md", {
+			file: note,
+			cache: { frontmatter: { aa: 1 }, tags: [] },
+		});
+		svc.validateFile(note);
+		expect(svc.getState().noteOutcomes?.["x.md"]?.kind).toBe("valid");
+		const second = svc.reloadConfig();
+		app.readResolvers.at(-1)!.resolve(GOOD_B);
+		await second;
+		const state = svc.getState();
+		const outcome = state.noteOutcomes?.["x.md"];
+		// The view's staleness rule: only present clean results whose
+		// generation matches the active configuration.
+		const isCurrent =
+			outcome?.configGeneration === state.configGeneration;
+		expect(state.configGeneration).toBe(2);
+		expect(outcome?.configGeneration).toBe(1);
+		expect(isCurrent).toBe(false);
+	});
+
+	test("incremental results agree with a fresh full scan", async () => {
+		const seed: Array<[string, Record<string, unknown> | null]> = [];
+		for (let i = 0; i < 60; i++) {
+			seed.push([`m${i}.md`, i % 3 === 0 ? {} : { bb: i }]);
+		}
+		const build = () => {
+			const app = new ScanApp();
+			for (const [p, fm] of seed) app.addNote(p, fm);
+			return app;
+		};
+		// Incremental service: event sequence, then a settling scan.
+		const appA = build();
+		const svcA = new ValidationService(appA as unknown as never, () => "schema.json");
+		await svcA.reloadConfig();
+		await svcA.validateVault();
+		// Edit m1 (break), fix m3, delete m6, rename m9, add new60.
+		appA.setCache("m1.md", { frontmatter: {}, tags: [] });
+		svcA.validateFile(appA.files.get("m1.md")!.file);
+		appA.setCache("m3.md", { frontmatter: { bb: 3 }, tags: [] });
+		svcA.validateFile(appA.files.get("m3.md")!.file);
+		appA.deleteNote("m6.md");
+		svcA.removeFile("m6.md");
+		const m9renamed = new MockTFile("m9r.md", "m9r", "md");
+		const m9entry = appA.files.get("m9.md")!;
+		appA.files.delete("m9.md");
+		appA.files.set("m9r.md", { file: m9renamed, cache: m9entry.cache });
+		svcA.renameFile("m9.md", m9renamed);
+		const fresh = appA.addNote("new60.md", {});
+		svcA.validateFile(fresh);
+		await svcA.validateVault();
+		// Fresh service over the identical final vault snapshot.
+		const appB = build();
+		appB.setCache("m1.md", { frontmatter: {}, tags: [] });
+		appB.setCache("m3.md", { frontmatter: { bb: 3 }, tags: [] });
+		appB.deleteNote("m6.md");
+		appB.files.delete("m9.md");
+		appB.files.set("m9r.md", { file: m9renamed, cache: m9entry.cache });
+		appB.addNote("new60.md", {});
+		const svcB = new ValidationService(appB as unknown as never, () => "schema.json");
+		await svcB.reloadConfig();
+		await svcB.validateVault();
+
+		const summarize = (svc: ValidationService) => {
+			const s = svc.getState();
+			const issues: Record<string, string[]> = {};
+			for (const [p, list] of Object.entries(s.issuesByFile)) {
+				issues[p] = list.map((i) => i.ruleId).sort();
+			}
+			const outcomes: Record<string, string> = {};
+			for (const [p, o] of Object.entries(s.noteOutcomes ?? {})) {
+				outcomes[p] = `${o.kind}:${(o.matchedRuleIds ?? []).sort().join(",")}`;
+			}
+			return {
+				issues,
+				outcomes,
+				pending: [...(s.pendingFiles ?? [])].sort(),
+				errors: Object.keys(s.fileErrors ?? {}).sort(),
+			};
+		};
+		expect(summarize(svcA)).toEqual(summarize(svcB));
 	});
 });

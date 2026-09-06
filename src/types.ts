@@ -70,6 +70,8 @@ export interface ValidationState {
 	noteOutcomes?: Record<string, NoteOutcome>;
 	fileErrors?: Record<string,string>;
 	pendingFiles?: string[];
+	/** Genuine metadata-unavailable notes only — never scan progress. */
+	scanProgress?: { completed: number; total: number } | null;
 	lastRunStatus?: 'ok'|'partial'|'failed'|'not-run';
 	lastCompletedGeneration?: number;
 	configGeneration?: number;
