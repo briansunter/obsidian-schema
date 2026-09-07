@@ -285,19 +285,33 @@ export class ValidationService {
 
 	/**
 	 * Lifecycle observation, decoupled from evaluation scheduling: record
-	 * that a file currently exists, advance its revision, and clear any
-	 * obsolete deletion state. Callers invoke this on create/modify/metadata
-	 * events regardless of the automatic-validation setting; the setting
-	 * controls only whether evaluation is scheduled.
+	 * that a file currently exists, advance its revision, mark its previous
+	 * result stale, and notify subscribers. Callers invoke this on
+	 * create/modify/metadata events regardless of the automatic-validation
+	 * setting; the setting controls only whether evaluation is scheduled.
+	 * A note must never silently keep a "current" result after an observed
+	 * change, nor vanish from accounting before its replacement exists.
 	 */
 	noteObserved(file: TFile): void {
 		if (this.disposed) return;
 		if (!this.isEligibleFile(file)) return;
 		const current = this.vaultLookup(file.path);
 		if (current === null) return;
-		this.touch(file.path);
+		const rev = this.touch(file.path);
 		this.tombstones.delete(file.path);
 		this.knownIdentity.set(file.path, current);
+		const previous = this.state.noteOutcomes?.[file.path];
+		const stale: NoteOutcome = {
+			kind: "stale",
+			checkedAt: Date.now(),
+			matchedRuleIds: previous?.matchedRuleIds ?? [],
+			message: "Changed since last check.",
+			configGeneration: this.activeSnapshot.generation,
+			noteRevision: rev,
+		};
+		this.setState({
+			noteOutcomes: { ...(this.state.noteOutcomes ?? {}), [file.path]: stale },
+		});
 	}
 
 	/** True when a folder epoch above the path changed since the snapshot. */
@@ -740,6 +754,12 @@ export class ValidationService {
 				this.activeFollowUp = waiters;
 				try {
 					completion = await this.runScanOnce();
+				} catch (err) {
+					// Own the local group: the outer catch only sees callers
+					// queued *during* the follow-up. Without this, follow-up
+					// callers would strand on failure (D02).
+					for (const w of waiters) w.reject(err);
+					throw err;
 				} finally {
 					this.activeFollowUp = null;
 				}
@@ -1095,8 +1115,11 @@ export class ValidationService {
 			else delete target[path];
 		};
 		// Notes touched mid-scan: live state is newer — adopt it when still
-		// admittable and proven current (noteRevision equality); otherwise
-		// drop the scan's older snapshot entirely.
+		// admittable and proven current by revision equality. The revision
+		// proof already orders the live result after every lifecycle event
+		// (including folder deletion, which advances tracked revisions), so
+		// an old folder snapshot must not veto a newer live result produced
+		// after restoration (D01). Otherwise drop the scan's older snapshot.
 		for (const path of new Set([
 			...Object.keys(live.issuesByFile),
 			...Object.keys(live.fileErrors ?? {}),
@@ -1104,7 +1127,7 @@ export class ValidationService {
 			...(live.pendingFiles ?? []),
 		])) {
 			if (!touched(path)) continue;
-			if (this.tombstones.has(path) || epochDropped(path)) {
+			if (this.tombstones.has(path)) {
 				dropAll(path);
 				continue;
 			}
@@ -1146,11 +1169,11 @@ export class ValidationService {
 		// belongs here — current existence, eligibility, no deletion marker,
 		// a current noteRevision, and an outcome stamped with this scan's
 		// configuration. Absence from the read set alone proves nothing
-		// (excluded, removed, or stale).
+		// (excluded, removed, or stale). Revision currency (not the scan's
+		// folder snapshot) judges post-restoration results (D01).
 		const adoptable = (path: string): boolean => {
 			if (readRevs.has(path)) return false;
 			if (this.tombstones.has(path)) return false;
-			if (epochDropped(path)) return false;
 			const verdict = checkLive(path);
 			if (verdict.kind !== "accepted") return false;
 			if (!liveOutcomeIsCurrent(path)) return false;
@@ -1224,51 +1247,105 @@ export class ValidationService {
 	/**
 	 * One shared presentation model derived from ValidationState. Every
 	 * surface (results view scopes, toolbar, status bar) should derive its
-	 * wording from this instead of duplicating partial checks: a clean
-	 * result requires the relevant files to have been checked against the
-	 * current configuration with no waits or failures outstanding.
+	 * wording from this instead of duplicating partial checks. Cleanliness
+	 * requires coverage plus freshness: every eligible note has a current
+	 * evaluated result (or an explicitly accounted-for incomplete state),
+	 * checked against the active configuration. No recorded issues is
+	 * necessary but not sufficient for a clean verdict.
 	 */
 	getValidationSummary(): ValidationSummary {
 		const state = this.state;
+		const activeGen = this.activeSnapshot.generation;
 		const issueCount = this.totalIssueCount();
 		const pendingCount = (state.pendingFiles ?? []).length;
 		const errorCount = Object.keys(state.fileErrors ?? {}).length;
 		const outcomes = state.noteOutcomes ?? {};
+		const staleCount = Object.values(outcomes).filter(
+			(o) => o.kind === "stale",
+		).length;
 		const outcomeGens = new Set(
 			Object.values(outcomes).map((o) => o.configGeneration),
 		);
 		const currentGeneration =
-			(state.lastCompletedGeneration ?? state.configGeneration ?? 0) ===
-				(state.configGeneration ?? 0) &&
+			(state.lastCompletedGeneration ?? activeGen) === activeGen &&
 			(outcomeGens.size === 0 ||
-				(outcomeGens.size === 1 &&
-					outcomeGens.has(state.configGeneration ?? 0)));
-		if (!state.schemaFileExists) return { status: "setup", issueCount, pendingCount, errorCount, currentGeneration: true };
-		if (state.configIssues.length > 0 || state.configStatus === "invalid" || state.configStatus === "error") {
-			return { status: "config-error", issueCount, pendingCount, errorCount, currentGeneration };
+				(outcomeGens.size === 1 && outcomeGens.has(activeGen)));
+		// Scope coverage: notes with a current evaluated result.
+		let eligibleCount = 0;
+		let coverageKnown = true;
+		try {
+			eligibleCount = this.app.vault
+				.getMarkdownFiles()
+				.filter((f) => this.isEligibleFile(f)).length;
+		} catch {
+			coverageKnown = false;
+		}
+		let checkedCount = 0;
+		for (const [path, o] of Object.entries(outcomes)) {
+			if (
+				(o.kind === "valid" ||
+					o.kind === "invalid" ||
+					o.kind === "unmatched") &&
+				o.configGeneration === activeGen &&
+				o.noteRevision === this.revOf(path)
+			) {
+				checkedCount++;
+			}
+		}
+		const accountedIncomplete = pendingCount + errorCount + staleCount;
+		const uncheckedCount = coverageKnown
+			? Math.max(0, eligibleCount - checkedCount - accountedIncomplete)
+			: 0;
+		const base = {
+			issueCount,
+			pendingCount,
+			errorCount,
+			staleCount,
+			eligibleCount,
+			checkedCount,
+			uncheckedCount,
+			currentGeneration,
+		};
+		if (!state.schemaFileExists) return { status: "setup", ...base };
+		if (
+			state.configIssues.length > 0 ||
+			state.configStatus === "invalid" ||
+			state.configStatus === "error"
+		) {
+			return { status: "config-error", ...base };
 		}
 		if (state.configStatus === "empty") {
-			return { status: "empty", issueCount, pendingCount, errorCount, currentGeneration };
+			return { status: "empty", ...base };
 		}
 		if (state.isRunning) {
-			return { status: "validating", issueCount, pendingCount, errorCount, currentGeneration };
+			return { status: "validating", ...base };
 		}
 		if (state.lastRunStatus === "failed") {
-			return { status: "failed", issueCount, pendingCount, errorCount, currentGeneration };
+			return { status: "failed", ...base };
 		}
-		if (state.lastRunStatus === "not-run" && Object.keys(outcomes).length === 0) {
-			return { status: "not-validated", issueCount, pendingCount, errorCount, currentGeneration };
+		if (
+			state.lastRunStatus === "not-run" &&
+			Object.keys(outcomes).length === 0
+		) {
+			return { status: "not-validated", ...base };
 		}
-		if (!currentGeneration) {
-			return { status: "stale", issueCount, pendingCount, errorCount, currentGeneration };
+		if (!currentGeneration || staleCount > 0) {
+			return { status: "stale", ...base };
 		}
-		if (state.lastRunStatus === "partial" || pendingCount > 0 || errorCount > 0) {
-			return { status: "partial", issueCount, pendingCount, errorCount, currentGeneration };
+		// Current incompleteness is derived from live state, not from the
+		// historical run status: completed pending work reconciles a past
+		// partial run (D06), while unchecked notes block clean (D05).
+		if (
+			pendingCount > 0 ||
+			errorCount > 0 ||
+			(coverageKnown && uncheckedCount > 0)
+		) {
+			return { status: "partial", ...base };
 		}
 		if (issueCount > 0) {
-			return { status: "issues", issueCount, pendingCount, errorCount, currentGeneration };
+			return { status: "issues", ...base };
 		}
-		return { status: "clean", issueCount, pendingCount, errorCount, currentGeneration };
+		return { status: "clean", ...base };
 	}
 }
 

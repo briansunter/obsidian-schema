@@ -1264,16 +1264,171 @@ describe("completion, failure, and summary", () => {
 				(b.issuesByFile[p] ?? []).map((i) => i.ruleId).sort(),
 			);
 		}
-		// Every evaluated A outcome must match B's outcome kind.
+		// Every evaluated A outcome must match B's outcome kind. An A
+		// outcome of "stale" (observed but not yet re-evaluated) is
+		// honestly incomplete: B may hold any evaluated kind there.
 		for (const [p, o] of Object.entries(a.noteOutcomes ?? {})) {
+			if (o.kind === "stale") continue;
 			expect(b.noteOutcomes?.[p]?.kind).toBe(o.kind);
 		}
 		// A must hold nothing for deleted paths or the old config.
 		expect(a.issuesByFile["k8.md"]).toBeUndefined();
 		expect(a.noteOutcomes?.["k12.md"]).toBeUndefined();
 		expect(svcA.getConfigGeneration()).toBe(svcB.getConfigGeneration());
-		// k16 was observed but never evaluated on A: honestly absent there.
-		expect(a.noteOutcomes?.["k16.md"]).toBeUndefined();
+		// k16 was observed but never evaluated on A: honestly stale there.
+		expect(a.noteOutcomes?.["k16.md"]?.kind).toBe("stale");
 		expect(b.noteOutcomes?.["k16.md"]?.kind).toBe("valid");
+	});
+});
+
+describe("folder restoration and dirty state (D01/D03/D04)", () => {
+	for (const note of ["docs/n0.md", "docs/n50.md"]) {
+		test(`D01 folder remove/restore mid-scan (${note}): live result survives`, async () => {
+			const app = new ScanApp();
+			for (let i = 0; i < 55; i++) {
+				app.addNote(`docs/n${i}.md`, { bb: 1 });
+			}
+			const svc = new ValidationService(
+				app as unknown as never,
+				() => "schema.json",
+			);
+			await svc.reloadConfig();
+			const scan = await startPausedScan(svc);
+			// Real folder operation (not removeFile): epoch advances.
+			app.deleteNote(note);
+			svc.removeFolder("docs");
+			// Restore + observe + validate the replacement before resuming.
+			const replacement = new MockTFile(
+				note,
+				note.split("/").pop()!.replace(".md", ""),
+				"md",
+			);
+			app.files.set(note, {
+				file: replacement,
+				cache: { frontmatter: {}, tags: [] },
+			});
+			svc.noteObserved(replacement);
+			svc.validateFile(replacement);
+			expect(svc.getState().issuesByFile[note]).toBeDefined();
+			scan.release();
+			const completion = await scan.done;
+			expect(completion.kind).toBe("completed");
+			expect(svc.getState().issuesByFile[note]?.[0]?.ruleId).toBe("rb");
+			expect(svc.getState().noteOutcomes?.[note]?.kind).toBe("invalid");
+		});
+	}
+
+	test("D03 observed edit without evaluation stays accounted, never clean", async () => {
+		const { app, svc } = await makeScannedService(51);
+		const scan = await startPausedScan(svc);
+		// Change an already-read note; observe, but run no evaluation.
+		app.setCache("n0.md", { frontmatter: {}, tags: [] });
+		svc.noteObserved(app.files.get("n0.md")!.file);
+		scan.release();
+		const completion = await scan.done;
+		expect(completion.kind).toBe("completed");
+		const state = svc.getState();
+		expect(Object.keys(state.noteOutcomes ?? {})).toHaveLength(51);
+		expect(state.noteOutcomes?.["n0.md"]?.kind).toBe("stale");
+		const summary = svc.getValidationSummary();
+		expect(summary.status).toBe("stale");
+		expect(summary.staleCount).toBe(1);
+	});
+
+	test("D04 clean result becomes stale on observe, with notification", async () => {
+		const { app, svc } = await makeScannedService(1);
+		await svc.validateVault();
+		expect(svc.getState().noteOutcomes?.["n0.md"]?.kind).toBe("valid");
+		expect(svc.getValidationSummary().status).toBe("clean");
+		let notifications = 0;
+		svc.subscribe(() => notifications++);
+		app.setCache("n0.md", { frontmatter: {}, tags: [] });
+		svc.noteObserved(app.files.get("n0.md")!.file);
+		expect(notifications).toBeGreaterThan(0);
+		expect(svc.getState().noteOutcomes?.["n0.md"]?.kind).toBe("stale");
+		expect(svc.getValidationSummary().status).toBe("stale");
+	});
+});
+
+describe("coverage-derived summaries (D05/D06)", () => {
+	test("D05 one checked note does not make the vault clean", async () => {
+		const app = new ScanApp();
+		app.addNote("good.md", { bb: 1 });
+		app.addNote("bad.md", {});
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		svc.validateFile(app.files.get("good.md")!.file);
+		const summary = svc.getValidationSummary();
+		expect(summary.status).toBe("partial");
+		expect(summary.uncheckedCount).toBe(1);
+		expect(summary.checkedCount).toBe(1);
+	});
+
+	test("D06 completed pending work reconciles a partial run", async () => {
+		const app = new ScanApp();
+		app.addNote("a.md", { bb: 1 });
+		const svc = new ValidationService(app as unknown as never, () => "schema.json");
+		await svc.reloadConfig();
+		app.setCache("a.md", null);
+		await svc.validateVault();
+		expect(svc.getState().lastRunStatus).toBe("partial");
+		app.setCache("a.md", { frontmatter: { bb: 1 }, tags: [] });
+		svc.retryPendingFile(app.files.get("a.md")!.file);
+		expect(svc.getState().noteOutcomes?.["a.md"]?.kind).toBe("valid");
+		// Historical run status stays partial; the live summary is clean.
+		expect(svc.getState().lastRunStatus).toBe("partial");
+		expect(svc.getValidationSummary().status).toBe("clean");
+	});
+});
+
+describe("completion matrix", () => {
+	test("D02 follow-up failure rejects callers queued before and during", async () => {
+		const { svc } = await makeScannedService(55);
+		// Fail the second scheduler call: the first parks the initial scan,
+		// the second breaks its queued follow-up.
+		let calls = 0;
+		let release!: () => void;
+		svc.setYieldScheduler(() =>
+			++calls >= 2
+				? Promise.reject(new Error("followup boom"))
+				: new Promise<void>((r) => {
+						release = r;
+					}),
+		);
+		const a = svc.validateVault();
+		await new Promise((r) => setTimeout(r, 5));
+		const b = svc.validateVault();
+		release();
+		// Queued synchronously after the release, while the follow-up runs
+		// its first batch — owned by the outer catch when it throws.
+		const c = svc.validateVault();
+		const settled = await Promise.allSettled([a, b, c]);
+		expect(settled.map((s) => s.status)).toEqual([
+			"rejected",
+			"rejected",
+			"rejected",
+		]);
+		for (const s of settled) {
+			const reason = (s as { reason?: unknown }).reason;
+			expect(reason).toBeInstanceOf(Error);
+			expect((reason as Error).message).toBe("followup boom");
+		}
+		expect(svc.getState().lastRunStatus).toBe("failed");
+		expect(svc.getState().isRunning).toBe(false);
+	});
+
+	test("superseded follow-up moves queued callers onto the new config", async () => {
+		const { app, svc } = await makeScannedService(55);
+		const scan = await startPausedScan(svc);
+		const b = svc.validateVault();
+		app.schemaContents = GOOD_A;
+		await svc.reloadConfig();
+		scan.release();
+		const [aCompletion, bCompletion] = await Promise.all([scan.done, b]);
+		// The initial scan was superseded, but both callers were moved onto
+		// replacement work instead of receiving a stale success.
+		expect(svc.getConfigGeneration()).toBe(2);
+		expect(bCompletion).toEqual({ kind: "completed", generation: 2 });
+		expect(aCompletion.kind).toBe("completed");
 	});
 });

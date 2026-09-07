@@ -25,7 +25,7 @@ export interface NoteValidationData {
 	$file: NoteFileMeta;
 }
 
-export type NoteOutcomeKind = 'pending'|'unmatched'|'valid'|'invalid'|'error';
+export type NoteOutcomeKind = 'pending'|'unmatched'|'valid'|'invalid'|'error'|'stale';
 
 export interface NoteOutcome {
 	kind: NoteOutcomeKind;
@@ -68,6 +68,11 @@ export interface ValidationSummary {
 	readonly issueCount: number;
 	readonly pendingCount: number;
 	readonly errorCount: number;
+	/** Notes changed since their last check (dirty, awaiting revalidation). */
+	readonly staleCount: number;
+	readonly eligibleCount: number;
+	readonly checkedCount: number;
+	readonly uncheckedCount: number;
 	/** True when results were checked against the active configuration. */
 	readonly currentGeneration: boolean;
 }

@@ -214,6 +214,8 @@ export class SchemaResultsView extends ItemView {
 		const empty = root.createDiv({ cls: "note-schema-empty" });
 		if (!outcome) {
 			empty.setText("Not checked yet. Run validation to check this note.");
+		} else if (outcome.kind === "stale") {
+			empty.setText("Changed since last check. Revalidate to update.");
 		} else if (outcomeIsStale) {
 			empty.setText("Checked against an older schema. Revalidate to update.");
 		} else if (outcome.kind === "unmatched") {
