@@ -391,6 +391,76 @@ describe("validateNote — error reporting", () => {
 	});
 });
 
+describe("validateNote — composite errors", () => {
+	const project = compile({
+		id: "project", name: "Project",
+		schema: { type: "object", required: ["date"], anyOf: [{ required: ["github"] }, { required: ["projectUrl"] }] },
+	});
+
+	test("collapses required alternatives into one anyOf issue", () => {
+		const issues = validateNote({ data: makeData({ date: "2026-01-01" }), rules: [project], filePath: "x.md" });
+		expect(issues).toHaveLength(1);
+		expect(issues[0]).toMatchObject({ keyword: "anyOf", message: 'must have required property "github" or "projectUrl"', instancePath: "note", schemaPath: "#/anyOf" });
+	});
+
+	test("preserves independent required errors", () => {
+		const issues = validateNote({ data: makeData({}), rules: [project], filePath: "x.md" });
+		expect(issues).toHaveLength(2);
+		expect(issues.map((issue) => issue.message)).toContain('must have required property "date"');
+		expect(issues.map((issue) => issue.keyword).sort()).toEqual(["anyOf", "required"]);
+	});
+
+	test("non-required or repeated failures retain the default message", () => {
+		for (const schema of [
+			{ properties: { value: { anyOf: [{ type: "string" }, { type: "number" }] } } },
+			{ anyOf: [{ required: ["a"] }, { required: ["a"] }] },
+			{ anyOf: [{ required: ["a"] }, { properties: { value: { type: "number" } } }] },
+		]) {
+			const rule = compile({ id: "r", name: "r", schema });
+			const issues = validateNote({ data: makeData({ value: true }), rules: [rule], filePath: "x.md" });
+			expect(issues).toHaveLength(1);
+			expect(issues[0]?.message).toBe("must match a schema in anyOf");
+		}
+	});
+
+	test("collapses oneOf required alternatives and preserves ambiguity message", () => {
+		const rule = compile({ id: "r", name: "r", schema: { oneOf: [{ required: ["a"] }, { required: ["b"] }] } });
+		const missing = validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" });
+		expect(missing).toHaveLength(1);
+		expect(missing[0]).toMatchObject({ keyword: "oneOf", message: 'must have exactly one of the required properties "a", "b"', schemaPath: "#/oneOf" });
+		const ambiguous = validateNote({ data: makeData({ a: 1, b: 2 }), rules: [rule], filePath: "x.md" });
+		expect(ambiguous).toHaveLength(1);
+		expect(ambiguous[0]?.message).toBe("must match exactly one schema in oneOf");
+	});
+
+	test("collapses a nested composite at its own instance path", () => {
+		const rule = compile({ id: "r", name: "r", schema: { properties: { address: { anyOf: [{ required: ["street"] }, { required: ["box"] }] } } } });
+		const issues = validateNote({ data: makeData({ address: {} }), rules: [rule], filePath: "x.md" });
+		expect(issues).toHaveLength(1);
+		expect(issues[0]).toMatchObject({ instancePath: "address", jsonPointer: "/address", schemaPath: "#/properties/address/anyOf", message: 'must have required property "street" or "box"' });
+	});
+
+	test("keeps composite failures in separate array items independent", () => {
+		const rule = compile({ id: "r", name: "r", schema: { properties: { items: { type: "array", items: { anyOf: [{ required: ["a"] }, { required: ["b"] }] } } } } });
+		const issues = validateNote({ data: makeData({ items: [{}, {}] }), rules: [rule], filePath: "x.md" });
+		expect(issues.map((issue) => issue.instancePath)).toEqual(["items[0]", "items[1]"]);
+		expect(issues.map((issue) => issue.message)).toEqual(['must have required property "a" or "b"', 'must have required property "a" or "b"']);
+	});
+
+	test("nested composites collapse into their outer composite and allOf stays unchanged", () => {
+		const rule = compile({ id: "r", name: "r", schema: { allOf: [{ required: ["date"] }], anyOf: [{ anyOf: [{ required: ["a"] }, { required: ["b"] }] }, { required: ["c"] }] } });
+		const issues = validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" });
+		expect(issues).toHaveLength(2);
+		expect(issues.map((issue) => issue.message).sort()).toEqual(['must have required property "date"', "must match a schema in anyOf"]);
+	});
+
+	test("non-composite errors remain separate", () => {
+		const rule = compile({ id: "r", name: "r", schema: { required: ["a", "b"] } });
+		const issues = validateNote({ data: makeData({}), rules: [rule], filePath: "x.md" });
+		expect(issues.map((issue) => issue.message)).toEqual(['must have required property "a"', 'must have required property "b"']);
+	});
+});
+
 describe("validateNote — error message formatting", () => {
 	test('"required" → must have required property "<field>"', () => {
 		const rule = compile({

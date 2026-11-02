@@ -53,6 +53,33 @@ function formatAjvError(error: ErrorObject): string {
 	}
 }
 
+function isComposite(error: ErrorObject): boolean {
+	return error.keyword === "anyOf" || error.keyword === "oneOf";
+}
+
+/** Ajv's composite schemaPath already includes the anyOf/oneOf keyword. */
+function isBranchError(error: ErrorObject, composite: ErrorObject): boolean {
+	const parent = composite.instancePath;
+	return error.schemaPath.startsWith(`${composite.schemaPath}/`) &&
+		(error.instancePath === parent || error.instancePath.startsWith(`${parent}/`));
+}
+
+function compositeMessage(error: ErrorObject, branches: ErrorObject[]): string {
+	if (branches.length === 0) return formatAjvError(error);
+	const names: string[] = [];
+	for (const branch of branches) {
+		const name = (branch.params as Record<string, unknown>).missingProperty;
+		if (branch.keyword !== "required" || typeof name !== "string" || names.includes(name)) {
+			return formatAjvError(error);
+		}
+		names.push(name);
+	}
+	const quoted = names.map((name) => JSON.stringify(name));
+	return error.keyword === "anyOf"
+		? `must have required property ${quoted.join(" or ")}`
+		: `must have exactly one of the required properties ${quoted.join(", ")}`;
+}
+
 /** Render an Ajv `type` param (single type, array of types, or comma-joined multi-type) as prose. */
 function formatTypeParam(type: unknown): string {
 	let parts: string[];
@@ -183,13 +210,16 @@ export function evaluateNote(args: {
 		if (ok) continue;
 
 		const errors = compiled.schema.errors ?? [];
+		const composites = errors.filter(isComposite);
 		for (const err of errors) {
+			if (composites.some((composite) => isBranchError(err, composite))) continue;
+			const branches = isComposite(err) ? errors.filter((candidate) => isBranchError(candidate, err)) : [];
 			issues.push({
 				filePath,
 				ruleId: compiled.rule.id,
 				ruleName: compiled.rule.name,
 				instancePath: formatInstancePath(err.instancePath ?? ""),
-				message: formatAjvError(err),
+				message: isComposite(err) ? compositeMessage(err, branches) : formatAjvError(err),
 				keyword: err.keyword,
 				jsonPointer: err.instancePath ?? "",
 				schemaPath: err.schemaPath,
