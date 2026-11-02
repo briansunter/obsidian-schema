@@ -28,7 +28,7 @@ export default tseslint.config(
 	},
 	...(obsidianRecommended ?? []),
 	{
-		files: ["scripts/**/*.ts"],
+		files: ["scripts/**/*.ts", "src/cli.ts"],
 		languageOptions: {
 			globals: {
 				...globals.node,
@@ -36,6 +36,7 @@ export default tseslint.config(
 		},
 		rules: {
 			"import/no-nodejs-modules": "off",
+			"no-console": "off",
 		},
 	},
 	globalIgnores([
@@ -44,6 +45,7 @@ export default tseslint.config(
 		"esbuild.config.mjs",
 		"versions.json",
 		"main.js",
+		"cli/note-schema-lint.mjs",
 		".scratch",
 	]),
 );

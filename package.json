@@ -7,6 +7,8 @@
 	"scripts": {
 		"dev": "bun esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && bun esbuild.config.mjs production",
+		"build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node18 --banner:js='import { createRequire } from \"node:module\"; const require = createRequire(import.meta.url);' --outfile=cli/note-schema-lint.mjs",
+		"lint:notes": "bun src/cli.ts",
 		"version": "bun scripts/version-bump.ts && git add manifest.json versions.json package.json",
 		"validate:release": "bun scripts/validate-release.ts",
 		"lint": "eslint .",
@@ -22,21 +24,22 @@
 	],
 	"license": "0-BSD",
 	"devDependencies": {
+		"@eslint/js": "9.30.1",
+		"@types/bun": "^1.1.0",
 		"@types/node": "^20.0.0",
 		"esbuild": "0.25.5",
 		"eslint": "^9.39.1",
 		"eslint-plugin-obsidianmd": "0.1.9",
 		"globals": "14.0.0",
-		"obsidian": "^1.10.3",
+		"jiti": "2.6.1",
+		"obsidian": "1.10.3",
 		"tslib": "2.4.0",
 		"typescript": "^5.8.3",
-		"typescript-eslint": "8.35.1",
-		"@eslint/js": "9.30.1",
-		"jiti": "2.6.1",
-		"@types/bun": "^1.1.0"
+		"typescript-eslint": "8.35.1"
 	},
 	"dependencies": {
 		"ajv": "^8.17.1",
-		"ajv-formats": "^3.0.1"
+		"ajv-formats": "^3.0.1",
+		"yaml": "^2.9.1"
 	}
 }

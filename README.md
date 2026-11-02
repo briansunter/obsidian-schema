@@ -543,3 +543,27 @@ bun run lint
 The bundle (`main.js`) is generated and is intentionally not committed. Releases include `main.js`, `manifest.json`, and `styles.css`.
 
 Releases start in the `0.x` range. The version-bump script refuses major-version bumps unless `ALLOW_MAJOR_VERSION_BUMP=1` is set explicitly for a manually approved release.
+
+## Command-line vault linter
+
+Lint notes without running Obsidian. The CLI reads the existing `note-schema.json`
+configuration and uses the plugin's current validation rules and note data model.
+It reads files only and skips hidden directories during a vault-wide scan.
+
+```sh
+bun src/cli.ts --vault /path/to/vault
+bun src/cli.ts --vault /path/to/vault --format json --rule books --field pages
+bun src/cli.ts --vault /path/to/vault --format csv "Books/My note.md"
+node cli/note-schema-lint.mjs --vault /path/to/vault --schema /path/to/note-schema.json
+```
+
+The bundled `.mjs` runs on Node 18 or newer without installed dependencies; regenerate
+it with `npm run build:cli`. Alternatively, use `npm run lint:notes -- --vault <dir>`
+with Bun installed. Positional note paths may be vault-relative or absolute paths
+inside the vault. `--rule` filters to a rule ID, and `--field` filters issues by
+missing property or the final JSON path segment. `--quiet` suppresses clean text
+output; JSON and CSV remain machine-readable. Summary `rulesApplied` counts matching
+note/rule pairs; `notesMatched` counts notes matching at least one selected rule.
+Issue totals reflect the requested filters. CSV follows the plugin's export columns.
+Exit status is 0 for no issues, 1 for issues, and 2 for usage, input, or configuration
+errors (reported on stderr). Inline tags in fenced and inline code are excluded.
