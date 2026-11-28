@@ -9,6 +9,7 @@ class TFile {
 }
 
 class App {}
+class TFolder {}
 
 function getAllTags(cache: {
 	tags?: Array<{tag: string}>;
@@ -29,4 +30,4 @@ function getAllTags(cache: {
 	return out;
 }
 
-void mock.module("obsidian", () => ({TFile, App, getAllTags}));
+void mock.module("obsidian", () => ({TFile, TFolder, App, getAllTags}));

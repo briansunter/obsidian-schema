@@ -9,21 +9,14 @@ import type {
 	ValidationSummary,
 } from "./types";
 import { buildNoteValidationData, isMetadataUnavailable } from "./note-data";
-import { compileConfigFromText } from "./schema-config";
+import { loadVaultConfig } from "./schema-file";
 import type { CompiledRule } from "./validator";
 import { evaluateNote } from "./validator";
+import { summarizeValidation } from "./validation-summary";
 
 type Listener = () => void;
 
 type RunStatus = "ok" | "partial" | "failed" | "not-run";
-
-type ConfigStatus =
-	| "missing"
-	| "loading"
-	| "ready"
-	| "empty"
-	| "invalid"
-	| "error";
 
 /**
  * The compiled rules actually in force. `generation` identifies the completed
@@ -71,7 +64,7 @@ export class ValidationService {
 		lastRunStatus: "not-run",
 		lastCompletedGeneration: undefined,
 		configGeneration: 0,
-		configStatus: "missing",
+		configStatus: "loading",
 		pendingFiles: [],
 	};
 	private fullRunInFlight = false;
@@ -348,71 +341,18 @@ export class ValidationService {
 		const myGeneration = this.requestedGeneration;
 		this.activeConfigPath = path;
 		this.setState({ configStatus: "loading" });
-		const file = this.app.vault.getAbstractFileByPath(path);
-
-		if (!(file instanceof TFile)) {
-			if (this.isReloadStale(myGeneration, path)) return;
-			this.activeSnapshot = { path, generation: myGeneration, rules: [] };
-			this.setState({
-				configIssues: [],
-				configLoaded: false,
-				schemaFileExists: false,
-				issuesByFile: {},
-				fileErrors: {},
-				noteOutcomes: {},
-				configGeneration: myGeneration,
-				configStatus: "missing",
-				pendingFiles: [],
-			});
-			return;
-		}
-
-		let raw: string;
-		try {
-			raw = await this.app.vault.read(file);
-		} catch (err) {
-			if (this.isReloadStale(myGeneration, path)) return;
-			const msg = err instanceof Error ? err.message : String(err);
-			this.activeSnapshot = { path, generation: myGeneration, rules: [] };
-			this.setState({
-				configIssues: [
-					{ message: `Could not read schema file at "${path}": ${msg}` },
-				],
-				configLoaded: false,
-				schemaFileExists: true,
-				issuesByFile: {},
-				fileErrors: {},
-				noteOutcomes: {},
-				configGeneration: myGeneration,
-				configStatus: "error",
-				pendingFiles: [],
-			});
-			return;
-		}
-
+		const result = await loadVaultConfig(this.app.vault, path);
 		if (this.isReloadStale(myGeneration, path)) return;
-
-		const result = compileConfigFromText(raw);
-		if (this.isReloadStale(myGeneration, path)) return;
-		this.activeSnapshot = {
-			path,
-			generation: myGeneration,
-			rules: result.compiledRules,
-		};
-		const hasErrors = result.configIssues.length > 0;
-		const usable = result.configLoaded && result.compiledRules.length > 0;
-		let status: ConfigStatus;
-		if (!usable && hasErrors) status = "invalid";
-		else if (!usable && result.configLoaded) status = "empty";
-		else if (!usable) status = "error";
-		else if (hasErrors) status = "ready";
-		else status = "ready";
+		this.activeSnapshot = { path, generation: myGeneration, rules: result.compiledRules };
 		this.setState({
 			configIssues: result.configIssues,
 			configLoaded: result.configLoaded,
-			schemaFileExists: true,
+			schemaFileExists: result.schemaFileExists,
 			configGeneration: myGeneration,
-			configStatus: status,
+			configStatus: result.configStatus,
+			...(result.configStatus === "ready" ? {} : {
+				issuesByFile: {}, fileErrors: {}, noteOutcomes: {}, pendingFiles: [],
+			}),
 		});
 	}
 
@@ -1254,98 +1194,13 @@ export class ValidationService {
 	 * necessary but not sufficient for a clean verdict.
 	 */
 	getValidationSummary(): ValidationSummary {
-		const state = this.state;
-		const activeGen = this.activeSnapshot.generation;
-		const issueCount = this.totalIssueCount();
-		const pendingCount = (state.pendingFiles ?? []).length;
-		const errorCount = Object.keys(state.fileErrors ?? {}).length;
-		const outcomes = state.noteOutcomes ?? {};
-		const staleCount = Object.values(outcomes).filter(
-			(o) => o.kind === "stale",
-		).length;
-		const outcomeGens = new Set(
-			Object.values(outcomes).map((o) => o.configGeneration),
-		);
-		const currentGeneration =
-			(state.lastCompletedGeneration ?? activeGen) === activeGen &&
-			(outcomeGens.size === 0 ||
-				(outcomeGens.size === 1 && outcomeGens.has(activeGen)));
-		// Scope coverage: notes with a current evaluated result.
-		let eligibleCount = 0;
-		let coverageKnown = true;
+		let eligibleCount: number | undefined;
 		try {
-			eligibleCount = this.app.vault
-				.getMarkdownFiles()
-				.filter((f) => this.isEligibleFile(f)).length;
+			eligibleCount = this.app.vault.getMarkdownFiles().filter((file) => this.isEligibleFile(file)).length;
 		} catch {
-			coverageKnown = false;
+			// An unavailable inventory cannot establish vault coverage.
 		}
-		let checkedCount = 0;
-		for (const [path, o] of Object.entries(outcomes)) {
-			if (
-				(o.kind === "valid" ||
-					o.kind === "invalid" ||
-					o.kind === "unmatched") &&
-				o.configGeneration === activeGen &&
-				o.noteRevision === this.revOf(path)
-			) {
-				checkedCount++;
-			}
-		}
-		const accountedIncomplete = pendingCount + errorCount + staleCount;
-		const uncheckedCount = coverageKnown
-			? Math.max(0, eligibleCount - checkedCount - accountedIncomplete)
-			: 0;
-		const base = {
-			issueCount,
-			pendingCount,
-			errorCount,
-			staleCount,
-			eligibleCount,
-			checkedCount,
-			uncheckedCount,
-			currentGeneration,
-		};
-		if (!state.schemaFileExists) return { status: "setup", ...base };
-		if (
-			state.configIssues.length > 0 ||
-			state.configStatus === "invalid" ||
-			state.configStatus === "error"
-		) {
-			return { status: "config-error", ...base };
-		}
-		if (state.configStatus === "empty") {
-			return { status: "empty", ...base };
-		}
-		if (state.isRunning) {
-			return { status: "validating", ...base };
-		}
-		if (state.lastRunStatus === "failed") {
-			return { status: "failed", ...base };
-		}
-		if (
-			state.lastRunStatus === "not-run" &&
-			Object.keys(outcomes).length === 0
-		) {
-			return { status: "not-validated", ...base };
-		}
-		if (!currentGeneration || staleCount > 0) {
-			return { status: "stale", ...base };
-		}
-		// Current incompleteness is derived from live state, not from the
-		// historical run status: completed pending work reconciles a past
-		// partial run (D06), while unchecked notes block clean (D05).
-		if (
-			pendingCount > 0 ||
-			errorCount > 0 ||
-			(coverageKnown && uncheckedCount > 0)
-		) {
-			return { status: "partial", ...base };
-		}
-		if (issueCount > 0) {
-			return { status: "issues", ...base };
-		}
-		return { status: "clean", ...base };
+		return summarizeValidation(this.state, this.activeSnapshot.generation, this.noteRev, eligibleCount);
 	}
 }
 

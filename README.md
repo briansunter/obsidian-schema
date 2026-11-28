@@ -463,27 +463,17 @@ Notes accumulate ad-hoc fields (`aliases`, `cssclass`, plugin-specific keys). Fo
 
 ## Sidebar view
 
-The **Schema results** view groups issues by note. Each row shows:
+Select **Vault** to see how many notes have been checked. During a scan, the sidebar shows progress. Use **Filter by note path** to find a note by name or folder. For large result sets, **Show more** reveals the next group of notes.
 
-- The note's basename, with full path underneath.
-- A count of issues.
-- One row per issue: rule name, JSON path inside the note (e.g. `/pages`), and the human-readable error message.
+Select **Current note** for the open note’s result and check time. The sidebar follows the note when you navigate or move it. It also shows when no rule matched, when metadata is pending, and when a note needs revalidation. Issues retained from a previous check are labeled.
 
-Click a file header or any issue row to jump to the file. The toolbar has a refresh button (re-runs full validation) and a button to open the schema file.
+Each result shows the note path, issue message, rule name, and affected property. Select a file header or issue to open the note. **Validate vault** refreshes the whole vault from either scope. The **Validate current note** command opens the results for that note.
 
-If the schema file doesn't exist, the view shows a setup screen with **Create example schema** and **Open schema file** buttons.
-
-If the schema file is broken (bad JSON, malformed rules), config errors appear at the top of the view and the count shows "Config error" instead of an issue total.
+If the schema file is missing, select **Create example schema**. The plugin creates any missing parent folders in the configured vault path. If the schema contains errors, the sidebar shows their locations and messages. Rules that compiled successfully can still produce results.
 
 ## Status bar
 
-Desktop only. Shows one of:
-
-- `Schemas: validating…` — full validation is in progress.
-- `Schemas: config error` — the schema file failed to load or compile.
-- `Schemas: N issue(s)` — total issues across the vault.
-
-Click the indicator to open the results view.
+On desktop, the status bar shows the vault issue count, pending checks, or a schema error. It also indicates when results need revalidation. Select the indicator to open the results view.
 
 ## Reloading and re-validation
 

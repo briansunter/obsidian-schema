@@ -1,4 +1,5 @@
 import { type App, type ButtonComponent, Notice, PluginSettingTab, Setting, TFile } from "obsidian";
+import { isVaultFilePath } from "./schema-file";
 import type SchemaPlugin from "./main";
 import { createExampleSchemaFile, openSchemaFile } from "./commands";
 
@@ -91,7 +92,7 @@ export class SchemaSettingTab extends PluginSettingTab {
 			const schemaFile = this.app.vault.getAbstractFileByPath(path);
 			const exists = schemaFile instanceof TFile;
 			openBtn?.setDisabled(!exists);
-			createBtn?.setDisabled(exists);
+			createBtn?.setDisabled(!!schemaFile || !isVaultFilePath(path));
 		};
 
 		new Setting(containerEl)
@@ -148,11 +149,6 @@ export class SchemaSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		const schemaFile = this.app.vault.getAbstractFileByPath(
-			this.plugin.settings.schemaPath,
-		);
-		const exists = schemaFile instanceof TFile;
-
 		new Setting(containerEl)
 			.setName("Schema file")
 			.setDesc("Open or create the schema rules file.")
@@ -160,7 +156,6 @@ export class SchemaSettingTab extends PluginSettingTab {
 				openBtn = btn;
 				btn
 					.setButtonText("Open schema file")
-					.setDisabled(!exists)
 					.onClick(() =>
 						openSchemaFile({
 							plugin: this.plugin,
@@ -171,7 +166,6 @@ export class SchemaSettingTab extends PluginSettingTab {
 				createBtn = btn;
 				btn
 					.setButtonText("Create example schema")
-					.setDisabled(exists)
 					.onClick(async () => {
 						await createExampleSchemaFile({
 							plugin: this.plugin,
@@ -179,6 +173,8 @@ export class SchemaSettingTab extends PluginSettingTab {
 						this.display();
 					});
 			});
+
+		updateFileButtons(this.plugin.settings.schemaPath);
 
 		new Setting(containerEl)
 			.setName("Validate now")

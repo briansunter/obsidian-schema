@@ -1,5 +1,6 @@
 import {
 	type Debouncer,
+	Notice,
 	Platform,
 	Plugin,
 	type TAbstractFile,
@@ -13,6 +14,7 @@ import {
 } from "./settings";
 import { ConfigReloadCoordinator } from "./reload-coordinator";
 import { ValidationService } from "./validation-service";
+import { statusBarText } from "./views/results-model";
 import {
 	SCHEMA_RESULTS_VIEW_TYPE,
 	SchemaResultsView,
@@ -79,7 +81,7 @@ export default class SchemaPlugin extends Plugin {
 						this.service
 							.refresh()
 							.catch((err) =>
-								console.error("note-schema: refresh failed", err),
+								new Notice(`Validation failed: ${err instanceof Error ? err.message : String(err)}`),
 							);
 					},
 					onOpenSchema: () => {
@@ -127,16 +129,7 @@ export default class SchemaPlugin extends Plugin {
 		this.configReload.cancel();
 		this.unsubscribeStatusBar?.();
 		this.unsubscribeStatusBar = null;
-		if (this.service) {
-			const svc = this.service as unknown as { dispose?: unknown };
-			if (typeof svc.dispose === "function") {
-				try {
-					(svc.dispose as () => void)();
-				} catch (err) {
-					console.error("note-schema: service dispose failed", err);
-				}
-			}
-		}
+		this.service?.dispose();
 		this.statusBarEl = null;
 	}
 
@@ -178,49 +171,7 @@ export default class SchemaPlugin extends Plugin {
 
 	private updateStatusBar(): void {
 		if (!this.statusBarEl) return;
-		const summary = this.service.getValidationSummary();
-		switch (summary.status) {
-			case "validating":
-				this.statusBarEl.setText("Schemas: validating…");
-				return;
-			case "config-error":
-				this.statusBarEl.setText("Schemas: config error");
-				return;
-			case "setup":
-				this.statusBarEl.setText("Schemas: no schema file");
-				return;
-			case "empty":
-				this.statusBarEl.setText("Schemas: no rules");
-				return;
-			case "not-validated":
-				this.statusBarEl.setText("Schemas: not validated");
-				return;
-			case "failed":
-				this.statusBarEl.setText(
-					`Schemas: validation failed (${summary.issueCount} ${summary.issueCount === 1 ? "issue" : "issues"})`,
-				);
-				return;
-			case "stale":
-				this.statusBarEl.setText(
-					`Schemas: stale — revalidate (${summary.issueCount} ${summary.issueCount === 1 ? "issue" : "issues"})`,
-				);
-				return;
-			case "partial":
-			case "issues":
-			case "clean": {
-				const count = summary.issueCount;
-				let text = `Schemas: ${count} ${count === 1 ? "issue" : "issues"}`;
-				if (summary.pendingCount > 0) text += ` · ${summary.pendingCount} waiting`;
-				if (summary.errorCount > 0) {
-					text += ` · ${summary.errorCount} error${summary.errorCount === 1 ? "" : "s"}`;
-				}
-				if (summary.status === "partial" && summary.pendingCount === 0 && summary.errorCount === 0) {
-					text += " · partial";
-				}
-				this.statusBarEl.setText(text);
-				return;
-			}
-		}
+		this.statusBarEl.setText(statusBarText(this.service.getValidationSummary()));
 	}
 
 	/**

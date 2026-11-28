@@ -52,6 +52,7 @@ export type ScanCompletion =
 
 /** Shared presentation model derived from ValidationState. */
 export type ValidationSummaryStatus =
+	| "loading"
 	| "setup"
 	| "config-error"
 	| "empty"
@@ -71,6 +72,7 @@ export interface ValidationSummary {
 	/** Notes changed since their last check (dirty, awaiting revalidation). */
 	readonly staleCount: number;
 	readonly eligibleCount: number;
+	readonly coverageKnown: boolean;
 	readonly checkedCount: number;
 	readonly uncheckedCount: number;
 	/** True when results were checked against the active configuration. */

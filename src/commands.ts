@@ -5,9 +5,10 @@ import {
 	TFile,
 	type WorkspaceLeaf,
 } from "obsidian";
-import { EXAMPLE_SCHEMA_FILE_CONTENTS } from "./schema-config";
+import { createExampleFile } from "./schema-file";
 import type SchemaPlugin from "./main";
-import { SCHEMA_RESULTS_VIEW_TYPE } from "./views/schema-results-view";
+import type { ResultsScope } from "./views/results-model";
+import { SchemaResultsView, SCHEMA_RESULTS_VIEW_TYPE } from "./views/schema-results-view";
 
 export interface CommandDeps {
 	plugin: SchemaPlugin;
@@ -19,7 +20,7 @@ function reportCommandError(what: string, err: unknown): void {
 	new Notice(`${what} failed: ${msg}`);
 }
 
-export async function activateResultsView(plugin: Plugin): Promise<void> {
+export async function activateResultsView(plugin: Plugin, scope?: ResultsScope, file?: TFile): Promise<void> {
 	const { workspace } = plugin.app;
 	let leaf: WorkspaceLeaf | null =
 		workspace.getLeavesOfType(SCHEMA_RESULTS_VIEW_TYPE)[0] ?? null;
@@ -29,6 +30,7 @@ export async function activateResultsView(plugin: Plugin): Promise<void> {
 		await leaf.setViewState({ type: SCHEMA_RESULTS_VIEW_TYPE, active: true });
 	}
 	await workspace.revealLeaf(leaf);
+	if (scope && leaf.view instanceof SchemaResultsView) leaf.view.setScope(scope, file);
 }
 
 export async function openSchemaFile(deps: CommandDeps): Promise<void> {
@@ -62,10 +64,7 @@ export async function createExampleSchemaFile(
 		return;
 	}
 	try {
-		const file = await deps.plugin.app.vault.create(
-			path,
-			EXAMPLE_SCHEMA_FILE_CONTENTS,
-		);
+		const file = await createExampleFile(deps.plugin.app.vault, path);
 		await deps.plugin.service.refresh();
 		if (file instanceof TFile) {
 			await deps.plugin.app.workspace.getLeaf(false).openFile(file);
@@ -97,7 +96,7 @@ export function registerCommands(deps: CommandDeps): void {
 		callback: async () => {
 			try {
 				await service.refresh();
-				await activateResultsView(plugin);
+				await activateResultsView(plugin, "vault");
 			} catch (err) {
 				reportCommandError("Validate vault", err);
 			}
@@ -156,7 +155,7 @@ export function registerCommands(deps: CommandDeps): void {
 							service.validateFile(file);
 						}
 					}
-					await activateResultsView(plugin);
+					await activateResultsView(plugin, "current", file);
 				} catch (err) {
 					reportCommandError("Validate current note", err);
 				}
