@@ -4,6 +4,8 @@ Find notes with missing or inconsistent properties. For example, require a roast
 
 [Watch the narrated walkthrough (34 seconds)](https://raw.githubusercontent.com/briansunter/obsidian-schema/master/docs/walkthrough.mp4)
 
+[Read the revised narration script](./docs/narration-script.md)
+
 ![A field note beside the schema results showing which tasting notes need a property corrected](./docs/screenshot.png)
 
 Validation runs locally and uses schemas stored in your vault.
