@@ -48,6 +48,21 @@ describe("validateManifestFields", () => {
 		});
 		expect(errors.some((e) => e.includes("not valid SemVer"))).toBe(true);
 	});
+	test("rejects a renamed plugin ID", () => {
+		expect(validateManifestFields({ ...GOOD_MANIFEST, id: "renamed-schema" })).toEqual([
+			'manifest.json "id" must remain "note-schema".',
+		]);
+	});
+	test("rejects whitespace in release and minimum application versions", () => {
+		const errors = validateManifestFields({
+			...GOOD_MANIFEST,
+			version: " 1.0.0",
+			minAppVersion: "0.15.0\n",
+		});
+		expect(errors).toHaveLength(2);
+		expect(errors[0]).toContain("version is not valid SemVer");
+		expect(errors[1]).toContain("minAppVersion is not valid SemVer");
+	});
 	test("rejects a non-object", () => {
 		expect(validateManifestFields(null)).toEqual([
 			"manifest.json did not parse to an object",
