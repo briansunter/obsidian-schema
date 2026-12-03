@@ -12,7 +12,7 @@
 		"version": "bun scripts/version-bump.ts && git add manifest.json versions.json package.json",
 		"validate:release": "bun scripts/validate-release.ts",
 		"lint": "eslint .",
-		"check": "bun run build && bun run lint && bun test",
+		"check": "bun run build && bun run validate:release && bun run lint && bun test",
 		"test": "bun test",
 		"test:coverage": "bun test --coverage"
 	},
