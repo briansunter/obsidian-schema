@@ -10,7 +10,7 @@ For a vault scan, Note Schema lists Markdown files and checks the eligible notes
 
 ## Install
 
-Requires Obsidian 1.7.2 or later.
+Requires Obsidian 1.13.0 or later.
 
 Open **Settings → Community plugins → Browse**, search for **Note Schema**, then choose **Install** and **Enable**. [View the directory listing](https://community.obsidian.md/plugins/note-schema).
 

@@ -1,4 +1,4 @@
-import { displaySettingsRows, type SettingsRow } from "./settingsRows";
+import type { SettingDefinitionRender } from "obsidian";
 import { type App, type ButtonComponent, Notice, PluginSettingTab, TFile } from "obsidian";
 import { isVaultFilePath } from "./schema-file";
 import type SchemaPlugin from "./main";
@@ -82,12 +82,9 @@ export class SchemaSettingTab extends PluginSettingTab {
 		super.hide();
 	}
 
-	display(): void {
-		displaySettingsRows(this.containerEl, this.getSettingDefinitions());
-	}
 
-	getSettingDefinitions(): SettingsRow[] {
-		const rows: SettingsRow[] = [];
+	getSettingDefinitions(): SettingDefinitionRender[] {
+		const rows: SettingDefinitionRender[] = [];
 
 		let openBtn: ButtonComponent | null = null;
 		let createBtn: ButtonComponent | null = null;
@@ -187,8 +184,7 @@ export class SchemaSettingTab extends PluginSettingTab {
 								await createExampleSchemaFile({
 									plugin: this.plugin,
 								});
-								if (typeof this.update === "function") this.update();
-								else this.display();
+								this.update();
 							});
 					});
 				updateFileButtons(this.plugin.settings.schemaPath);
