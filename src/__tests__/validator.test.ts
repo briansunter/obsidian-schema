@@ -1,5 +1,5 @@
+import { prepareSchema } from "../draft7";
 import { describe, expect, test } from "bun:test";
-import { createAjv } from "../schema-config";
 import { validateNote, type CompiledRule } from "../validator";
 import type { NoteValidationData, SchemaRule } from "../types";
 
@@ -10,11 +10,11 @@ const fileMeta = {
 };
 
 function compile(rule: SchemaRule): CompiledRule {
-	const ajv = createAjv();
+
 	return {
 		rule,
-		selector: rule.selector ? ajv.compile(rule.selector) : undefined,
-		schema: ajv.compile(rule.schema),
+		selector: rule.selector ? prepareSchema(rule.selector) : undefined,
+		schema: prepareSchema(rule.schema),
 	};
 }
 
@@ -216,13 +216,13 @@ describe("validateNote — enabled flag", () => {
 	test("disabled rule with enabled: false is skipped (selector not run)", () => {
 		let selectorCalls = 0;
 		let schemaCalls = 0;
-		const ajv = createAjv();
-		const selector = ajv.compile({
+
+		const selector = prepareSchema({
 			type: "object",
 			properties: { tags: { type: "array", contains: { const: "x" } } },
 			required: ["tags"],
 		});
-		const schema = ajv.compile({ type: "object", required: ["x"] });
+		const schema = prepareSchema({ type: "object", required: ["x"] });
 		const countingSelector = Object.assign(
 			(...args: Parameters<typeof selector>) => {
 				selectorCalls++;

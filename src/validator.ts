@@ -1,4 +1,4 @@
-import type { ErrorObject, ValidateFunction } from "ajv";
+import type { SchemaIssue as ErrorObject, ValidateFunction } from "./draft7";
 import type { NoteValidationData, SchemaRule, ValidationIssue } from "./types";
 
 export interface CompiledRule {
@@ -7,8 +7,8 @@ export interface CompiledRule {
 	schema: ValidateFunction;
 }
 
-function formatAjvError(error: ErrorObject): string {
-	const params = error.params as Record<string, unknown>;
+function formatSchemaError(error: ErrorObject): string {
+	const params = error.params;
 	switch (error.keyword) {
 		case "required":
 			return `must have required property "${String(params.missingProperty)}"`;
@@ -65,12 +65,12 @@ function isBranchError(error: ErrorObject, composite: ErrorObject): boolean {
 }
 
 function compositeMessage(error: ErrorObject, branches: ErrorObject[]): string {
-	if (branches.length === 0) return formatAjvError(error);
+	if (branches.length === 0) return formatSchemaError(error);
 	const names: string[] = [];
 	for (const branch of branches) {
-		const name = (branch.params as Record<string, unknown>).missingProperty;
+		const name = (branch.params).missingProperty;
 		if (branch.keyword !== "required" || typeof name !== "string" || names.includes(name)) {
-			return formatAjvError(error);
+			return formatSchemaError(error);
 		}
 		names.push(name);
 	}
@@ -219,11 +219,11 @@ export function evaluateNote(args: {
 				ruleId: compiled.rule.id,
 				ruleName: compiled.rule.name,
 				instancePath: formatInstancePath(err.instancePath ?? ""),
-				message: isComposite(err) ? compositeMessage(err, branches) : formatAjvError(err),
+				message: isComposite(err) ? compositeMessage(err, branches) : formatSchemaError(err),
 				keyword: err.keyword,
 				jsonPointer: err.instancePath ?? "",
 				schemaPath: err.schemaPath,
-				params: { ...((err.params as Record<string, unknown>) ?? {}) },
+				params: { ...((err.params) ?? {}) },
 			});
 		}
 	}

@@ -6,7 +6,7 @@ Find notes with missing or inconsistent properties. For example, require a roast
 
 Validation runs locally and uses schemas stored in your vault.
 
-For a vault scan, Note Schema lists Markdown files and checks the eligible notes against your rules. Ajv compiles those rules into local validators. The plugin does not fetch remote schemas or send your notes to a server.
+For a vault scan, Note Schema lists Markdown files and checks the eligible notes against your rules. Rules are interpreted locally as JSON Schema Draft 7. The plugin does not fetch remote schemas or send your notes to a server.
 
 ## Install
 
@@ -51,7 +51,7 @@ For a manual installation:
 
 ## Features
 
-- Generic JSON Schema (Draft-07 via [Ajv](https://ajv.js.org/) with `ajv-formats`) for both rule selection and validation.
+- Generic JSON Schema (Draft 7) for both rule selection and validation.
 - One config file at the vault root (default `note-schema.json`) with any number of rules.
 - Sidebar view groups issues by note, with rule name, JSON path, and a readable error message. Click a row to jump to the file.
 - Optional status bar item shows the issue count or a config error indicator.
@@ -67,7 +67,7 @@ For each markdown note in the vault:
 
 1. The plugin builds a JSON object from the note's frontmatter, tags, and file metadata (see [The note data shape](#the-note-data-shape)).
 2. For each enabled rule, it runs the rule's `selector` schema against that object. If there is no selector, the rule applies to every note.
-3. If the selector matches, it runs the rule's `schema` against the same object. Every Ajv error becomes a validation issue in the sidebar.
+3. If the selector matches, it runs the rule's `schema` against the same object. Each validation error becomes a validation issue in the sidebar.
 4. Notes whose path is the schema file itself are skipped.
 
 A rule fires only when its selector matches. Notes that match no rule are silently fine — the plugin never demands that every note be covered.
@@ -157,7 +157,7 @@ Each rule:
 | `selector` | JSON Schema object | no | If omitted, the rule applies to every note. If present, the rule fires only when this schema matches the note data. |
 | `schema` | JSON Schema object | yes | The schema applied to matching notes. |
 
-Both `selector` and `schema` are full JSON Schemas — anything Ajv can compile (`type`, `required`, `properties`, `enum`, `anyOf`, `allOf`, `oneOf`, `not`, `pattern`, `minimum`, `format`, …) is allowed. The `selector` is just a schema used as a predicate.
+Both `selector` and `schema` are full JSON Schemas — including (`type`, `required`, `properties`, `enum`, `anyOf`, `allOf`, `oneOf`, `not`, `pattern`, `minimum`, `format`, …) is allowed. The `selector` is just a schema used as a predicate.
 
 Errors in the config (invalid JSON, missing `id`/`name`/`schema`, selectors that fail to compile) appear at the top of the sidebar under "Schema config errors" and as "Schemas: config error" in the status bar.
 
@@ -254,7 +254,7 @@ Omit the `selector` entirely. The rule's `schema` then runs against every note i
 
 ## Writing schemas
 
-Anything Ajv supports works. A few conventions that hold up well in real vaults:
+Use Draft 7 keywords for validation. These examples cover common note types:
 
 ### Required fields
 
@@ -317,7 +317,7 @@ If you keep dates as quoted strings in frontmatter (`date: "2024-05-01"`), `{ "t
 { "github": { "type": "string", "format": "uri" } }
 ```
 
-`ajv-formats` is registered, so `format: "uri"`, `format: "email"`, `format: "date"`, `format: "date-time"`, etc. all work — but only when the value is a string.
+The local validator supports string formats, so `format: "uri"`, `format: "email"`, `format: "date"`, `format: "date-time"`, etc. all work — but only when the value is a string.
 
 ### Don't lock down with `additionalProperties: false`
 
@@ -570,3 +570,5 @@ errors (reported on stderr). Inline tags in fenced and inline code are excluded.
 [0BSD](./LICENSE)
 
 Third-party license texts are included in the [bundled dependency notices](./THIRD-PARTY-NOTICES.txt).
+
+Portions derived from the Obsidian plugin template are copyright (C) 2020–2025 by Dynalist Inc. and distributed under the same 0BSD license.

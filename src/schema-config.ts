@@ -1,5 +1,4 @@
-import Ajv from "ajv";
-import addFormats from "ajv-formats";
+import { prepareSchema } from "./draft7";
 import type {ConfigIssue, SchemaConfig, SchemaRule} from "./types";
 import type {CompiledRule} from "./validator";
 
@@ -7,12 +6,6 @@ export interface CompiledConfig {
 	compiledRules: CompiledRule[];
 	configIssues: ConfigIssue[];
 	configLoaded: boolean;
-}
-
-export function createAjv(): Ajv {
-	const ajv = new Ajv({allErrors: true, strict: false, coerceTypes: false});
-	addFormats(ajv);
-	return ajv;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -145,7 +138,6 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 			continue;
 		}
 
-		const ajv = createAjv();
 
 		let selectorFn;
 		if (raw.selector !== undefined) {
@@ -157,7 +149,7 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 				continue;
 			}
 			try {
-				selectorFn = ajv.compile(raw.selector);
+				selectorFn = prepareSchema(raw.selector);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
 				issues.push({
@@ -177,7 +169,7 @@ export function compileConfigFromText(rawText: string): CompiledConfig {
 
 		let schemaFn;
 		try {
-			schemaFn = ajv.compile(raw.schema);
+			schemaFn = prepareSchema(raw.schema, raw.selector && typeof raw.selector.$id === "string" ? [raw.selector] : []);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			issues.push({

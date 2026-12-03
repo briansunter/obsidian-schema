@@ -1,22 +1,22 @@
+import { prepareSchema } from "../draft7";
 import {describe, expect, test} from "bun:test";
 import {
 	compileConfigFromText,
-	createAjv,
 	EXAMPLE_SCHEMA_FILE_CONTENTS,
 } from "../schema-config";
 import type {SchemaConfig} from "../types";
 
-describe("createAjv", () => {
-	test("returns an Ajv instance with formats registered", () => {
-		const ajv = createAjv();
-		const validate = ajv.compile({type: "string", format: "date"});
+describe("prepareSchema", () => {
+	test("interprets Draft 7 string formats", () => {
+
+		const validate = prepareSchema({type: "string", format: "date"});
 		expect(validate("2024-05-01")).toBe(true);
 		expect(validate("not-a-date")).toBe(false);
 	});
 
 	test("uses allErrors: true (collects multiple errors)", () => {
-		const ajv = createAjv();
-		const validate = ajv.compile({
+
+		const validate = prepareSchema({
 			type: "object",
 			required: ["a", "b", "c"],
 		});
@@ -25,14 +25,14 @@ describe("createAjv", () => {
 	});
 
 	test("does not coerce types", () => {
-		const ajv = createAjv();
-		const validate = ajv.compile({type: "integer"});
+
+		const validate = prepareSchema({type: "integer"});
 		expect(validate("1")).toBe(false);
 	});
 
 	test("strict: false allows unknown keywords without throwing", () => {
-		const ajv = createAjv();
-		expect(() => ajv.compile({type: "object", unknownKeyword: true})).not.toThrow();
+
+		expect(() => prepareSchema({type: "object", unknownKeyword: true})).not.toThrow();
 	});
 });
 
