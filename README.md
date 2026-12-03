@@ -2,9 +2,9 @@
 
 Find notes with missing or inconsistent properties. For example, require a roast level on coffee notes, an author on book notes, or a status on projects. Put the rules in one JSON file and open a result to fix the note in place.
 
-[Watch the narrated walkthrough (34 seconds)](https://raw.githubusercontent.com/briansunter/obsidian-schema/master/docs/walkthrough.mp4)
+[Watch the narrated walkthrough (35 seconds)](https://raw.githubusercontent.com/briansunter/obsidian-schema/master/docs/walkthrough.mp4)
 
-[Read the revised narration script](./docs/narration-script.md)
+[Read the narration script](./docs/narration-script.md)
 
 ![A field note beside the schema results showing which tasting notes need a property corrected](./docs/screenshot.png)
 
