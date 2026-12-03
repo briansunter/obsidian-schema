@@ -31,3 +31,5 @@ function getAllTags(cache: {
 }
 
 void mock.module("obsidian", () => ({TFile, TFolder, App, getAllTags}));
+
+if (typeof window === "undefined") Object.defineProperty(globalThis, "window", { value: globalThis, configurable: true });

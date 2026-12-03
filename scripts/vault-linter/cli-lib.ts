@@ -1,5 +1,5 @@
 import { parse } from "yaml";
-import { decodeJsonPointer, type RichValidationIssue } from "./validator";
+import { decodeJsonPointer, type RichValidationIssue } from "../../src/validator";
 
 export function normalizeDates(value: unknown): unknown {
 	if (value instanceof Date) {

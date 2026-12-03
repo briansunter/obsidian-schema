@@ -15,7 +15,8 @@
 		"allowSyntheticDefaultImports": true,
 		"lib": [
 			"DOM",
-			"ES2018"
+			"DOM.Iterable",
+			"ES2022"
 		]
 	},
 	"include": [

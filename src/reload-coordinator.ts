@@ -8,7 +8,7 @@
  * Dependency-free so it can be unit-tested without Obsidian mocks.
  */
 export class ConfigReloadCoordinator {
-	private timer: ReturnType<typeof setTimeout> | null = null;
+	private timer: number | null = null;
 	private pending = false;
 
 	constructor(
@@ -19,7 +19,7 @@ export class ConfigReloadCoordinator {
 	request(): void {
 		this.pending = true;
 		this.cancelTimer();
-		this.timer = setTimeout(() => {
+		this.timer = window.setTimeout(() => {
 			this.timer = null;
 			this.pending = false;
 			this.apply();
@@ -46,7 +46,7 @@ export class ConfigReloadCoordinator {
 
 	private cancelTimer(): void {
 		if (this.timer !== null) {
-			clearTimeout(this.timer);
+			window.clearTimeout(this.timer);
 			this.timer = null;
 		}
 	}

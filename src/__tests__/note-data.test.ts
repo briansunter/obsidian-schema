@@ -126,7 +126,7 @@ describe("buildNoteValidationData", () => {
 
 		test("treats numeric tags value as no tags", () => {
 			const data = buildNoteValidationData({
-				frontmatter: {tags: 42 as unknown},
+				frontmatter: {tags: 42},
 				allTags: [],
 				fileMeta,
 			});
@@ -135,7 +135,7 @@ describe("buildNoteValidationData", () => {
 
 		test("treats object tags value as no tags", () => {
 			const data = buildNoteValidationData({
-				frontmatter: {tags: {a: "b"} as unknown},
+				frontmatter: {tags: {a: "b"}},
 				allTags: [],
 				fileMeta,
 			});

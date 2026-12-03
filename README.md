@@ -6,9 +6,15 @@ Find notes with missing or inconsistent properties. For example, require a roast
 
 Validation runs locally and uses schemas stored in your vault.
 
+For a vault scan, Note Schema lists Markdown files and checks the eligible notes against your rules. Ajv compiles those rules into local validators. The plugin does not fetch remote schemas or send your notes to a server.
+
 ## Install
 
 Requires Obsidian 1.7.2 or later.
+
+Open **Settings → Community plugins → Browse**, search for **Note Schema**, then choose **Install** and **Enable**. [View the directory listing](https://community.obsidian.md/plugins/note-schema).
+
+For a manual installation:
 
 1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/briansunter/obsidian-schema/releases/latest).
 2. Place all three files in `.obsidian/plugins/note-schema/` inside your vault.
@@ -542,9 +548,9 @@ configuration and uses the plugin's current validation rules and note data model
 It reads files only and skips hidden directories during a vault-wide scan.
 
 ```sh
-bun src/cli.ts --vault /path/to/vault
-bun src/cli.ts --vault /path/to/vault --format json --rule books --field pages
-bun src/cli.ts --vault /path/to/vault --format csv "Books/My note.md"
+bun scripts/vault-linter/cli.ts --vault /path/to/vault
+bun scripts/vault-linter/cli.ts --vault /path/to/vault --format json --rule books --field pages
+bun scripts/vault-linter/cli.ts --vault /path/to/vault --format csv "Books/My note.md"
 node cli/note-schema-lint.mjs --vault /path/to/vault --schema /path/to/note-schema.json
 ```
 

@@ -74,7 +74,7 @@ export class ValidationService {
 	private completedScans = 0;
 	/** Between-batch yield; replaceable in tests for deterministic pauses. */
 	private yieldScheduler: () => Promise<void> = () =>
-		new Promise<void>((r) => setTimeout(r, 0));
+		new Promise<void>((r) => window.setTimeout(r, 0));
 	private activeConfigPath: string | null = null;
 	private disposed = false;
 	/** Per-note revision, bumped on every event the service observes. */

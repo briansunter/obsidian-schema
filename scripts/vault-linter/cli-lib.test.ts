@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { extractInlineTags, matchesField, parseNote } from "./cli-lib";
-import type { RichValidationIssue } from "./validator";
+import type { RichValidationIssue } from "../../src/validator";
 
 describe("CLI note parsing", () => {
 	test("normalizes nested YAML dates and preserves body", () => {
