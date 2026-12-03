@@ -1,10 +1,26 @@
 # Note Schema
 
-Validate notes in your Obsidian vault against user-defined [JSON Schema](https://json-schema.org/) rules. Each rule decides which notes it applies to (`selector`) and how those notes must look (`schema`). Validation results show up in a dedicated sidebar view and an optional status bar indicator.
+Find notes with missing or inconsistent properties. For example, require a roast level on coffee notes, an author on book notes, or a status on projects. Put the rules in one JSON file and open a result to fix the note in place.
 
-![Note Schema sidebar showing a book note flagged for a missing "author" property](docs/screenshot.png)
+![A field note beside the schema results showing which tasting notes need a property corrected](./docs/screenshot.png)
 
-The plugin is fully local. It does not make network requests, fetch remote schemas, or transmit any vault contents.
+Validation runs locally and uses schemas stored in your vault.
+
+## Install
+
+Requires Obsidian 1.7.2 or later.
+
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/briansunter/obsidian-schema/releases/latest).
+2. Place all three files in `.obsidian/plugins/note-schema/` inside your vault.
+3. Reload Obsidian, open **Settings → Community plugins**, and enable **Note Schema**.
+
+## Quick start
+
+1. Enable the plugin.
+2. Run **Note Schema: Create example schema file** from the command palette. This writes a starter `note-schema.json` at the vault root and opens it.
+3. Edit the rules to fit your vault. Save the file — the plugin reloads automatically and re-validates.
+4. Open the **Schema results** view from the right sidebar (or run **Note Schema: Open schema results**).
+5. Fix issues in your notes; the sidebar updates as you edit.
 
 ## Contents
 
@@ -37,22 +53,7 @@ The plugin is fully local. It does not make network requests, fetch remote schem
 - Five stable commands for opening the schema file, opening results, and validating on demand.
 - No remote fetches, no network access, no telemetry.
 
-## Install
-
-The plugin is not yet on the community plugin browser. Install manually:
-
-1. Build (or download a release) so you have `main.js`, `manifest.json`, and `styles.css`.
-2. Copy them into `<vault>/.obsidian/plugins/note-schema/`.
-3. In Obsidian: **Settings → Community plugins → Installed plugins → Note Schema** → enable.
-4. Restart Obsidian if the plugin does not appear immediately.
-
-## Quick start
-
-1. Enable the plugin.
-2. Run **Note Schema: Create example schema file** from the command palette. This writes a starter `note-schema.json` at the vault root and opens it.
-3. Edit the rules to fit your vault. Save the file — the plugin reloads automatically and re-validates.
-4. Open the **Schema results** view from the right sidebar (or run **Note Schema: Open schema results**).
-5. Fix issues in your notes; the sidebar updates as you edit.
+![The current-note view pinpoints a missing roast property on the open tasting note](./docs/current-note.png)
 
 ## How a note is validated
 
@@ -554,6 +555,12 @@ inside the vault. `--rule` filters to a rule ID, and `--field` filters issues by
 missing property or the final JSON path segment. `--quiet` suppresses clean text
 output; JSON and CSV remain machine-readable. Summary `rulesApplied` counts matching
 note/rule pairs; `notesMatched` counts notes matching at least one selected rule.
-Issue totals reflect the requested filters. CSV follows the plugin's export columns.
+Issue totals reflect the requested filters. CSV includes one row per reported issue.
 Exit status is 0 for no issues, 1 for issues, and 2 for usage, input, or configuration
 errors (reported on stderr). Inline tags in fenced and inline code are excluded.
+
+## License
+
+[0BSD](./LICENSE)
+
+Third-party license texts are included in the [bundled dependency notices](./THIRD-PARTY-NOTICES.txt).

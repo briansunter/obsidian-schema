@@ -1,9 +1,9 @@
 {
 	"id": "note-schema",
 	"name": "Note Schema",
-	"version": "0.0.1",
-	"minAppVersion": "0.15.0",
-	"description": "Validate notes against user-defined JSON Schema rules.",
+	"version": "0.0.2",
+	"minAppVersion": "1.7.2",
+	"description": "Check note properties and tags against JSON Schema rules and find the notes that need attention.",
 	"author": "Brian Sunter",
 	"authorUrl": "https://github.com/briansunter",
 	"isDesktopOnly": false
