@@ -27,6 +27,23 @@ export default defineConfig(
 	},
 	...(obsidianRecommended ?? []),
 	{
+		files: ["src/**/*.ts"],
+		ignores: ["src/__tests__/**"],
+		rules: {
+			"no-restricted-imports": ["error", {
+				paths: [{
+					name: "obsidian",
+					importNames: ["request", "requestUrl"],
+					message: "Note Schema validates against schemas stored in the vault.",
+				}],
+			}],
+			"no-restricted-globals": ["error", {
+				globals: ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "app", "localStorage"],
+				checkGlobalObject: true,
+			}],
+		},
+	},
+	{
 		files: ["scripts/**/*.ts", "src/cli.ts"],
 		languageOptions: {
 			globals: {
