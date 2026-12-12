@@ -10,7 +10,11 @@ export interface SchemaIssue {
 }
 
 export interface ValidateFunction {
-	(data: unknown): boolean;
+	/**
+	 * `exemptKeys` are top-level keys the caller injected into the data; a
+	 * top-level additionalProperties does not count them as additional.
+	 */
+	(data: unknown, exemptKeys?: ReadonlySet<string>): boolean;
 	errors?: SchemaIssue[] | null;
 }
 
@@ -144,10 +148,46 @@ function describeSchemaError(errors: readonly OutputUnit[]): string {
 	return pointer ? `at "${pointer}": ${message}` : message;
 }
 
+const schemaMaps = ["properties", "patternProperties", "definitions", "dependencies"];
+const schemaSingles = ["additionalItems", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "items"];
+const schemaLists = ["allOf", "anyOf", "oneOf", "items"];
+
+/**
+ * Copy a schema with every `type: "integer"` written as `type: ["integer"]`.
+ * The evaluator's single-type integer check accepts Infinity (YAML `.inf`);
+ * its type-list check does not. Only subschema positions are rewritten, never
+ * `const`, `enum` or `default` values.
+ */
+function guardIntegers(node: unknown): unknown {
+	if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+	const out: Record<string, unknown> = { ...(node as Record<string, unknown>) };
+	if (out.type === "integer") out.type = ["integer"];
+	for (const key of schemaMaps) {
+		const map = out[key];
+		if (map && typeof map === "object" && !Array.isArray(map)) {
+			out[key] = Object.fromEntries(Object.entries(map).map(([name, sub]) => [name, guardIntegers(sub)]));
+		}
+	}
+	for (const key of schemaSingles) if (key in out) out[key] = guardIntegers(out[key]);
+	for (const key of schemaLists) {
+		const list = out[key];
+		if (Array.isArray(list)) out[key] = list.map(guardIntegers);
+	}
+	return out;
+}
+
+/** Instance location of an exempt top-level key, if the location is under one. */
+function exemptKeyOf(location: string, exemptKeys: ReadonlySet<string>): string | undefined {
+	const key = decodeInstance(location).split("/")[1]?.replace(/~1/g, "/").replace(/~0/g, "~");
+	return key !== undefined && exemptKeys.has(key) ? key : undefined;
+}
+
 /** Prepare a local Draft 7 schema for repeated interpretation. No JavaScript is generated. */
-export function prepareSchema(schema: Schema | boolean, references: readonly Schema[] = []): ValidateFunction {
-	const shape = validate(schema, meta, "7", metaLookup);
+export function prepareSchema(original: Schema | boolean, originalReferences: readonly Schema[] = []): ValidateFunction {
+	const shape = validate(original, meta, "7", metaLookup);
 	if (!shape.valid) throw new Error(describeSchemaError(shape.errors));
+	const schema = guardIntegers(original) as Schema | boolean;
+	const references = originalReferences.map((reference) => guardIntegers(reference) as Schema);
 	const lookup: Lookup = Object.create(null) as Lookup;
 	for (const reference of references) dereference(reference, lookup);
 	dereference(schema, lookup);
@@ -157,10 +197,27 @@ export function prepareSchema(schema: Schema | boolean, references: readonly Sch
 		const ref = object.__absolute_ref__;
 		if (ref && !(ref in lookup) && !(ref.replace(/#$/, "") in lookup)) throw new Error(`Unknown schema reference: ${object.$ref}`);
 	}
-	const check: ValidateFunction = (data) => {
+	const check: ValidateFunction = (data, exemptKeys) => {
 		const result = validate(data, schema, "7", lookup, false);
+		// Top-level additionalProperties failures caused by an injected key:
+		// the false form's own error, or a nested error under the schema form.
+		const exempted = new Set<OutputUnit>();
+		if (exemptKeys?.size) {
+			for (const wrapper of result.errors) {
+				if (wrapper.keyword !== "additionalProperties" || wrapper.instanceLocation !== "#") continue;
+				const key = /^Property "(.*)" does not match additional properties schema\.$/.exec(wrapper.error)?.[1];
+				if (key === undefined || !exemptKeys.has(key)) continue;
+				exempted.add(wrapper);
+				for (const unit of result.errors) {
+					const under = unit.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) ||
+						(unit.keyword === "false" && unit.keywordLocation === unit.instanceLocation);
+					if (under && exemptKeyOf(unit.instanceLocation, exemptKeys) === key) exempted.add(unit);
+				}
+			}
+		}
 		const errors: SchemaIssue[] = [];
 		for (const issue of result.errors) {
+			if (exempted.has(issue)) continue;
 			if (containers.has(issue.keyword)) continue;
 			if (wrappers.has(issue.keyword) && result.errors.some((other) => explains(other, issue))) continue;
 			// A propertyNames subschema validates the key itself: report it on
@@ -178,7 +235,8 @@ export function prepareSchema(schema: Schema | boolean, references: readonly Sch
 			errors.push(described);
 		}
 		check.errors = errors;
-		return result.valid;
+		// Valid when the only failures were exempt injected keys.
+		return result.valid || (exempted.size > 0 && errors.length === 0 && result.errors.every((unit) => exempted.has(unit) || containers.has(unit.keyword)));
 	};
 	return check;
 }

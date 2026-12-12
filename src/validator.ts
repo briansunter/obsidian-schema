@@ -1,5 +1,6 @@
 import type { SchemaIssue as ErrorObject, ValidateFunction } from "./draft7";
 import type { NoteValidationData, SchemaRule, ValidationIssue } from "./types";
+import { injectedKeys } from "./note-data";
 
 export interface CompiledRule {
 	rule: SchemaRule;
@@ -116,10 +117,14 @@ function compositeMessage(error: ErrorObject, branches: ErrorObject[]): string {
 	if (error.keyword === "oneOf" && error.params.passingSchemas !== 0) return formatSchemaError(error);
 	const groups = groupBranches(error, branches);
 	// Every branch rejected only the value's type: list the accepted types.
-	const types = groups.map((group) => group.length === 1 && group[0]?.keyword === "type" &&
-		group[0].instancePath === error.instancePath && typeof group[0].params.type === "string" ? group[0].params.type : undefined);
+	const types = groups.map((group) => {
+		const branch = group[0];
+		if (group.length !== 1 || branch?.keyword !== "type" || branch.instancePath !== error.instancePath) return undefined;
+		const type = branch.params.type;
+		return typeof type === "string" ? [type] : Array.isArray(type) && type.every((t) => typeof t === "string") ? type : undefined;
+	});
 	if (types.length > 1 && types.every((type) => type !== undefined)) {
-		return `must be ${formatTypeParam([...new Set(types)])}`;
+		return `must be ${formatTypeParam([...new Set(types.flat())])}`;
 	}
 	const names: string[] = [];
 	// Only "a or b" when every branch fails on exactly one missing property
@@ -240,9 +245,10 @@ function callSyncValidator(
 	fn: ValidateFunction,
 	data: unknown,
 	where: string,
+	exemptKeys?: ReadonlySet<string>,
 ): boolean {
 	assertSyncValidator(fn, where);
-	const result = (fn as (d: unknown) => unknown)(data);
+	const result = (fn as (d: unknown, exempt?: ReadonlySet<string>) => unknown)(data, exemptKeys);
 	if (isThenable(result)) {
 		throw new Error(
 			`Async validator result (${where}) is not supported: validator returned a Promise.`,
@@ -266,6 +272,7 @@ export function evaluateNote(args: {
 	const issues: RichValidationIssue[] = [];
 	const matchedRuleIds: string[] = [];
 
+	const exempt = injectedKeys(data);
 	for (const compiled of rules) {
 		if (compiled.rule.enabled === false) continue;
 
@@ -274,6 +281,7 @@ export function evaluateNote(args: {
 				compiled.selector,
 				data,
 				`selector for rule "${compiled.rule.id}"`,
+				exempt,
 			);
 			if (!matches) continue;
 		}
@@ -283,6 +291,7 @@ export function evaluateNote(args: {
 			compiled.schema,
 			data,
 			`schema for rule "${compiled.rule.id}"`,
+			exempt,
 		);
 		if (ok) continue;
 

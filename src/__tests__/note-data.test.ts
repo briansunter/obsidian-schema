@@ -1,5 +1,5 @@
 import {describe, expect, test} from "bun:test";
-import {buildNoteValidationData} from "../note-data";
+import {buildNoteValidationData, injectedKeys} from "../note-data";
 
 const fileMeta = {path: "Notes/test.md", basename: "test", extension: "md" as const};
 
@@ -285,5 +285,16 @@ describe("buildNoteValidationData", () => {
 			buildNoteValidationData({frontmatter: fm, allTags: ["#b"], fileMeta});
 			expect(fm).toEqual(snapshot);
 		});
+	});
+});
+
+describe("injectedKeys", () => {
+	test("$file is always injected; tags only when frontmatter has none", () => {
+		const without = buildNoteValidationData({frontmatter: {title: "t"}, allTags: ["#x"], fileMeta});
+		expect([...injectedKeys(without)].sort()).toEqual(["$file", "tags"]);
+		const withTags = buildNoteValidationData({frontmatter: {tags: []}, allTags: [], fileMeta});
+		expect([...injectedKeys(withTags)]).toEqual(["$file"]);
+		expect([...injectedKeys(buildNoteValidationData({frontmatter: null, allTags: null, fileMeta}))].sort()).toEqual(["$file", "tags"]);
+		expect([...injectedKeys({})]).toEqual(["$file"]);
 	});
 });

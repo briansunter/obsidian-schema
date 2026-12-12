@@ -50,6 +50,18 @@ function collectFrontmatterTags(value: unknown): string[] {
 	return [];
 }
 
+const injected = new WeakMap<object, ReadonlySet<string>>();
+const FILE_ONLY: ReadonlySet<string> = new Set(["$file"]);
+
+/**
+ * Top-level keys the plugin added to this note's data rather than read from
+ * its frontmatter: always `$file`, and `tags` when the frontmatter has no
+ * `tags` key. A top-level additionalProperties does not count these.
+ */
+export function injectedKeys(data: object): ReadonlySet<string> {
+	return injected.get(data) ?? FILE_ONLY;
+}
+
 export function buildNoteValidationData(args: {
 	frontmatter: Record<string, unknown> | null | undefined;
 	allTags: string[] | null | undefined;
@@ -70,5 +82,7 @@ export function buildNoteValidationData(args: {
 		$file: fileMeta,
 	};
 
+	const hasTags = frontmatter != null && Object.prototype.hasOwnProperty.call(frontmatter, "tags");
+	injected.set(data, hasTags ? FILE_ONLY : new Set(["$file", "tags"]));
 	return data;
 }
