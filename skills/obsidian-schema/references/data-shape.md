@@ -7,12 +7,13 @@ For every markdown note in the vault, the plugin builds a JSON object via `build
 ```jsonc
 {
   // 1. Every YAML frontmatter key, with values keeping their YAML-parsed types.
-  //    YAML unquoted dates → JS Date instances.
+  //    Parsed as YAML 1.2 (like Obsidian): dates stay strings as written,
+  //    booleans are only true/false (`yes` is a string).
   //    YAML keys with empty values → null.
   //    YAML lists → arrays.
   //    YAML mappings → nested objects.
   "title": "algorithms",
-  "date": "2022-10-04T00:00:00.000Z",   // a Date instance, not a string
+  "date": "2022-10-04",                 // a string, exactly as written
   "year": null,                          // empty key in YAML
   "rating": 8,
   "math": true,
@@ -37,22 +38,25 @@ For every markdown note in the vault, the plugin builds a JSON object via `build
 
 ## Edge cases worth knowing
 
-### Date vs. string
+### Dates are strings
 
-YAML 1.1 / 1.2 parsers (including Obsidian's via js-yaml) eagerly convert unquoted ISO 8601 strings to `Date` objects. So:
+Obsidian parses frontmatter with YAML 1.2 core rules, which have no timestamp type. Unquoted and quoted dates both arrive as the text you wrote:
 
 ```yaml
 ---
-date: 2024-05-01            # → JS Date
-created: "2024-05-01"       # → string "2024-05-01"
-last-contact: 2024-05-01T09:30:00Z  # → JS Date
+date: 2024-05-01            # → "2024-05-01"
+created: "2024-05-01"       # → "2024-05-01"
+last-contact: 2024-05-01T09:30:00Z  # → "2024-05-01T09:30:00Z"
 ---
 ```
 
 Schema implications:
-- `{ "type": "string", "format": "date" }` matches the *quoted* form, not the unquoted one.
-- `{ "type": "object" }` would match a Date (Date is an object), but its fields may differ from a plain object.
-- The portable approach: presence-only — list the field in `required`, don't constrain its type. This gives you "must be present" without coupling to YAML's serialization choice.
+- `{ "type": "string", "format": "date" }` matches both forms.
+- `format: "date-time"` needs a time-zone offset, but Obsidian's own date & time property writes `2024-05-01T09:30:00` with none. Use a `pattern` for those.
+
+### Unreadable frontmatter
+
+If the YAML doesn't parse (a duplicate key, tab indentation), Obsidian drops the whole frontmatter. The note is then checked as if it had no properties, so expect "must have required property" issues. The CLI linter names such notes on stderr.
 
 ### Empty YAML values
 

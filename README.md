@@ -78,7 +78,7 @@ A rule fires only when its selector matches. Notes that match no rule are silent
 
 Each note is converted into a JSON object before validation:
 
-- **Frontmatter** — every YAML key becomes a top-level property. Values keep their YAML-parsed types: strings, numbers, booleans, arrays, nested objects, and JS `Date` objects (Obsidian parses YAML dates eagerly, so a frontmatter `date: 2024-05-01` arrives as a `Date` instance, not a string).
+- **Frontmatter** — every YAML key becomes a top-level property. Values keep the types Obsidian's YAML 1.2 parser gives them: strings, numbers, booleans (`true`/`false` only; `yes` is a string), `null`, arrays and nested objects. Dates and times are **strings exactly as written**: `date: 2024-05-01` arrives as `"2024-05-01"`. If the frontmatter isn't valid YAML (a duplicate key, for example), Obsidian ignores it, and the note is checked as if it had no properties.
 - **`tags`** — frontmatter tag values and inline `#tag` references in the body are merged into a single normalized `tags: string[]`. Leading `#` is stripped, entries are trimmed, and duplicates are removed. If frontmatter has `tags: foo` (a single string), it is wrapped into `["foo"]`.
 - **`$file`** — a reserved object with `{ path, basename, extension }`. Use this for folder-anchored or filename-anchored selectors. A user frontmatter key called `$file` is overwritten by file metadata.
 - **Body content** — not validated in this version.
@@ -98,7 +98,7 @@ becomes the validation object:
 
 ```jsonc
 {
-  "date": "2022-10-04T00:00:00.000Z",         // JS Date instance
+  "date": "2022-10-04",                        // a string, as written
   "title": "algorithms",
   "tags": ["algorithms", "programming"],
   "math": true,
@@ -110,7 +110,7 @@ becomes the validation object:
 }
 ```
 
-> Because YAML dates arrive as `Date` objects (not strings), `format: "date"` won't match them. Either omit the type for date fields (presence-only check) or design around the type your YAML loader produces.
+> Dates are plain strings, so `{ "type": "string", "format": "date" }` checks them directly.
 
 ## Schema config format
 
@@ -305,13 +305,17 @@ If you write `{ "type": "integer" }` and the frontmatter has `year:` with nothin
 
 ### Dates
 
-YAML dates arrive as JS `Date` objects, which are not `string`s. The simplest portable check is presence-only — list the field in `required` and don't constrain its type:
+Unquoted and quoted dates both arrive as strings, so `format: "date"` works either way:
 
 ```json
-{ "type": "object", "required": ["date"] }
+{ "date": { "type": "string", "format": "date" } }
 ```
 
-If you keep dates as quoted strings in frontmatter (`date: "2024-05-01"`), `{ "type": "string", "format": "date" }` will work.
+Obsidian's **Date & time** property writes values like `2020-08-21T10:30:00`, with no time zone. JSON Schema's `format: "date-time"` requires an offset (`Z` or `+02:00`), so it rejects those values. Use a pattern for them instead:
+
+```json
+{ "time": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$" } }
+```
 
 ### URIs
 
@@ -324,6 +328,8 @@ The local validator supports string formats, so `format: "uri"`, `format: "email
 ### Don't lock down with `additionalProperties: false`
 
 Notes accumulate ad-hoc fields (`aliases`, `cssclass`, plugin-specific keys). Forbidding extras tends to spam the sidebar. Validate the fields you care about and leave the rest alone.
+
+If you do need a closed shape, remember that every note also carries the computed `tags` and `$file` keys. List them in `properties` (for example `"tags": {}, "$file": {}`), or every note will report them as additional properties. The same applies to `propertyNames`.
 
 ## Worked examples
 
@@ -500,8 +506,11 @@ The selector didn't match. Open the note, run **Note Schema: Validate current no
 - The selector requires a `tags` array but the note's tag is written as a bare string. The plugin normalizes a single-string `tags` value into an array, but if your selector is hand-written for an exact shape, the normalization may matter.
 - Folder-pattern mismatch — `^notes/blog/` won't match a note in `Notes/Blog/` (paths are case-sensitive).
 
-**Date validation fails even though the date is correct.**
-Obsidian parses YAML dates as JS `Date` objects. A schema of `{ "type": "string", "format": "date" }` fails because the value is not a string. Either keep the date as a quoted string (`date: "2024-05-01"`) or make the field presence-only via `required`.
+**Date-time validation fails even though the value looks right.**
+Obsidian's date & time values (`2020-08-21T10:30:00`) have no time zone, and `format: "date-time"` requires one. Use a `pattern` instead (see [Dates](#dates)). Plain dates (`2024-05-01`) pass `format: "date"`.
+
+**A note reports missing properties that are in its frontmatter.**
+Its frontmatter is probably not valid YAML (a duplicate key, a tab used for indentation, or a stray `---`). Obsidian ignores unreadable frontmatter, so the note is checked as if it had none. The command-line linter names these notes on stderr.
 
 **Optional integer/string fields trip on `null`.**
 A YAML key with no value (`year:`) is `null`. Wrap optional typed fields with `anyOf: [{ "type": "null" }, …]`.
@@ -566,6 +575,10 @@ note/rule pairs; `notesMatched` counts notes matching at least one selected rule
 Issue totals reflect the requested filters. CSV includes one row per reported issue.
 Exit status is 0 for no issues, 1 for issues, and 2 for usage, input, or configuration
 errors (reported on stderr). Inline tags in fenced and inline code are excluded.
+Frontmatter is parsed with the same YAML 1.2 rules as Obsidian, so values such as dates
+stay strings as written. A note whose frontmatter can't be read is reported on stderr
+and in the JSON `fileErrors` list. It is then checked as if it had no properties (as in
+Obsidian), the run continues, and the exit status is 2.
 
 ## License
 

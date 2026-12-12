@@ -36,20 +36,19 @@ rating: 0
 
 Required fields don't need this wrapper — if they're required, `null` should fail. But every optional typed field should be `anyOf`-wrapped.
 
-## The `Date` trap (date fields)
+## Date fields
 
-YAML unquoted dates parse as JS `Date` objects, not strings. So `{ "type": "string", "format": "date" }` rejects them.
+Obsidian parses frontmatter as YAML 1.2, so dates stay **strings exactly as written**, quoted or not. `date: 2024-05-01` arrives as `"2024-05-01"`, so a string format check works:
 
-Three options, in order of preference:
+```json
+{ "date": { "type": "string", "format": "date" } }
+```
 
-1. **Presence-only.** List the field in `required`, don't constrain its type. This is the portable choice when frontmatter dates may be quoted or unquoted.
-   ```json
-   { "required": ["date"] }
-   ```
-2. **Quoted strings only.** Constrain to string + format, and ensure all your notes use `date: "2024-05-01"` (with quotes). This is brittle — one unquoted YAML date breaks it.
-3. **`anyOf` over both.** Verbose, rarely worth it.
+Date & time values that Obsidian writes look like `2020-08-21T10:30:00`, with no time zone. `format: "date-time"` requires an offset (`Z`, `+02:00`), so it rejects them. Use a pattern instead:
 
-Choose a constraint that matches how dates are stored in the vault.
+```json
+{ "time": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$" } }
+```
 
 ## String OR array fields
 
