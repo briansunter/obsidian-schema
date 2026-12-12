@@ -79,7 +79,7 @@ A rule fires only when its selector matches. Notes that match no rule are silent
 Each note is converted into a JSON object before validation:
 
 - **Frontmatter** — every YAML key becomes a top-level property. Values keep the types Obsidian's YAML 1.2 parser gives them: strings, numbers, booleans (`true`/`false` only; `yes` is a string), `null`, arrays and nested objects. Dates and times are **strings exactly as written**: `date: 2024-05-01` arrives as `"2024-05-01"`. If the frontmatter isn't valid YAML (a duplicate key, for example), Obsidian ignores it, and the note is checked as if it had no properties.
-- **`tags`** — frontmatter tag values and inline `#tag` references in the body are merged into a single normalized `tags: string[]`. Leading `#` is stripped, entries are trimmed, and duplicates are removed. If frontmatter has `tags: foo` (a single string), it is wrapped into `["foo"]`.
+- **`tags`** — frontmatter tag values and inline `#tag` references in the body are merged into a single normalized `tags: string[]`. Leading `#` is stripped, entries are trimmed, and duplicates are removed. If frontmatter has `tags: foo` (a single string), it is wrapped into `["foo"]`. A note with no tags gets `tags: []`, so the key is always present.
 - **`$file`** — a reserved object with `{ path, basename, extension }`. Use this for folder-anchored or filename-anchored selectors. A user frontmatter key called `$file` is overwritten by file metadata.
 - **Body content** — not validated in this version.
 
@@ -502,7 +502,7 @@ On desktop, the status bar shows the vault issue count, pending checks, or a sch
 **A rule isn't firing on a note I expect.**
 The selector didn't match. Open the note, run **Note Schema: Validate current note**, and double-check the selector. Common causes:
 
-- Frontmatter `tags` is missing — a tag-based selector with `required: ["tags"]` won't fire. The plugin merges inline `#tag` into `tags` *before* validation, so inline tags do count.
+- The tag isn't on the note, or it's spelled differently. Tags are case-sensitive here (`Book` and `book` differ). The plugin merges inline `#tag` into `tags` *before* validation, so inline tags do count. `tags` is always present (an empty array when a note has no tags), so `required: ["tags"]` on its own matches every note; the `contains` check is what selects by tag.
 - The selector requires a `tags` array but the note's tag is written as a bare string. The plugin normalizes a single-string `tags` value into an array, but if your selector is hand-written for an exact shape, the normalization may matter.
 - Folder-pattern mismatch — `^notes/blog/` won't match a note in `Notes/Blog/` (paths are case-sensitive).
 
@@ -566,7 +566,7 @@ node cli/note-schema-lint.mjs --vault /path/to/vault --schema /path/to/note-sche
 ```
 
 The bundled `.mjs` runs on Node 18 or newer without installed dependencies; regenerate
-it with `npm run build:cli`. Alternatively, use `npm run lint:notes -- --vault <dir>`
+it with `bun run build:cli`. Alternatively, use `bun run lint:notes -- --vault <dir>`
 with Bun installed. Positional note paths may be vault-relative or absolute paths
 inside the vault. `--rule` filters to a rule ID, and `--field` filters issues by
 missing property or the final JSON path segment. `--quiet` suppresses clean text

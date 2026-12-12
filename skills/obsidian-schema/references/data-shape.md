@@ -20,7 +20,7 @@ For every markdown note in the vault, the plugin builds a JSON object via `build
   "author": ["Hannu Rajaniemi"],         // list
 
   // 2. tags — merged from frontmatter `tags` + inline `#foo` mentions in the body.
-  //    Always an array of strings if any tags exist.
+  //    Always an array of strings; [] when the note has no tags.
   //    Leading `#` stripped, entries trimmed, duplicates removed.
   //    A frontmatter `tags: foo` (single string) becomes ["foo"].
   //    Order is not guaranteed.
@@ -77,10 +77,9 @@ A common bug: the schema `{ "year": { "type": "integer" } }` will reject the fir
 
 ### Tag normalization
 
-The plugin merges three tag sources:
-1. Frontmatter `tags:` (array, single string, or absent).
-2. Frontmatter `tag:` (singular variant — also picked up).
-3. Inline `#tag` references in the body.
+The plugin merges two tag sources, the same ones Obsidian's tag index uses:
+1. Frontmatter `tags:` (array or single string; Obsidian also reads `Tags:` in any capitalization). A singular `tag:` key is **not** read.
+2. Inline `#tag` references in the body, outside code, links, comments and math.
 
 Merging logic:
 - Strip leading `#`.
@@ -88,7 +87,7 @@ Merging logic:
 - Drop empty strings.
 - Deduplicate (case-sensitive — `Book` and `book` are different).
 
-A frontmatter `tags: foo` becomes `["foo"]`. A frontmatter without any tags but with `#book` in the body becomes `["book"]`. A note with no tags anywhere has the `tags` key absent from the validation object — selectors with `required: ["tags"]` won't fire.
+A frontmatter `tags: foo` becomes `["foo"]`. A frontmatter without any tags but with `#book` in the body becomes `["book"]`. A note with no tags anywhere gets `tags: []`. The key is always present, so `required: ["tags"]` alone matches every note. Select by tag with `contains`.
 
 ### `$file` always wins
 
