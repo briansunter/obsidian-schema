@@ -853,3 +853,65 @@ describe("validateNote — empty rules", () => {
 		).toEqual([]);
 	});
 });
+
+describe("validateNote — Draft 7 keyword messages", () => {
+	function issuesFor(schema: Record<string, unknown>, data: Record<string, unknown>) {
+		return validateNote({
+			data: makeData(data),
+			rules: [compile({ id: "r", name: "Rule", schema })],
+			filePath: "a.md",
+		}).map((issue) => [issue.instancePath, issue.message]);
+	}
+
+	test("if/then and if/else report only the failing branch", () => {
+		const schema = { if: { required: ["type"] }, then: { required: ["due"] }, else: { required: ["owner"] } };
+		expect(issuesFor(schema, { type: "task" })).toEqual([["note", 'must have required property "due"']]);
+		expect(issuesFor(schema, {})).toEqual([["note", 'must have required property "owner"']]);
+	});
+
+	test("an if whose branch is false still explains itself", () => {
+		const issues = issuesFor({ if: { required: ["a"] }, then: false }, { a: 1 });
+		expect(issues).toContainEqual(["note", 'must match the "then" schema']);
+	});
+
+	test("dependencies read as plain requirements", () => {
+		expect(issuesFor({ dependencies: { start: ["end"] } }, { start: 1 })).toEqual([
+			["note", 'must have property "end" when "start" is present'],
+		]);
+		expect(issuesFor({ dependencies: { start: { required: ["end"] } } }, { start: 1 })).toEqual([
+			["note", 'must have required property "end"'],
+		]);
+	});
+
+	test("propertyNames names the offending key on its object", () => {
+		expect(issuesFor({ properties: { meta: { propertyNames: { pattern: "^[a-z]+$" } } } }, { meta: { Bad: 1, ok: 2 } })).toEqual([
+			["meta", 'property name "Bad" must match pattern ^[a-z]+$'],
+		]);
+	});
+
+	test("additionalItems: false points at the extra item once", () => {
+		expect(issuesFor({ properties: { pair: { items: [{ type: "string" }], additionalItems: false } } }, { pair: ["a", "b"] })).toEqual([
+			["pair[1]", "is not allowed"],
+		]);
+	});
+
+	test("numeric, not and false keywords use readable wording", () => {
+		expect(issuesFor({ properties: { n: { multipleOf: 5 } } }, { n: 3 })).toEqual([["n", "must be a multiple of 5"]]);
+		expect(issuesFor({ properties: { n: { exclusiveMinimum: 5 } } }, { n: 5 })).toEqual([["n", "must be > 5"]]);
+		expect(issuesFor({ properties: { n: { exclusiveMaximum: 5 } } }, { n: 5 })).toEqual([["n", "must be < 5"]]);
+		expect(issuesFor({ properties: { s: { not: { type: "string" } } } }, { s: "x" })).toEqual([["s", 'must not match the "not" schema']]);
+		expect(issuesFor({ properties: { legacy: false } }, { legacy: 1 })).toEqual([["legacy", "is not allowed"]]);
+	});
+
+	test("enum renders non-string members as JSON", () => {
+		expect(issuesFor({ properties: { v: { enum: [1, "two", null, { a: 1 }] } } }, { v: 3 })).toEqual([
+			["v", 'must be one of: 1, two, null, {"a":1}'],
+		]);
+	});
+
+	test("unquoted YAML dates arrive as strings, so string formats apply", () => {
+		const schema = { properties: { date: { type: "string", format: "date" } } };
+		expect(issuesFor(schema, { date: "2024-05-01" })).toEqual([]);
+		expect(issuesFor(schema, { date: "2024-13-01" })).toEqual([["date", 'must match format "date"']]);
+	});
+});

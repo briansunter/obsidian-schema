@@ -7,15 +7,26 @@ export interface CompiledRule {
 	schema: ValidateFunction;
 }
 
+/** Render a constraint value for a message: strings bare, everything else as JSON. */
+function formatValue(value: unknown): string {
+	return typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+}
+
 function formatSchemaError(error: ErrorObject): string {
+	const message = formatKeyword(error);
+	const name = error.params.propertyName;
+	return typeof name === "string" ? `property name ${JSON.stringify(name)} ${message}` : message;
+}
+
+function formatKeyword(error: ErrorObject): string {
 	const params = error.params;
 	switch (error.keyword) {
 		case "required":
 			return `must have required property "${String(params.missingProperty)}"`;
 		case "enum": {
 			const allowed = Array.isArray(params.allowedValues)
-				? (params.allowedValues as unknown[]).join(", ")
-				: String(params.allowedValues);
+				? (params.allowedValues as unknown[]).map(formatValue).join(", ")
+				: formatValue(params.allowedValues);
 			return `must be one of: ${allowed}`;
 		}
 		case "type":
@@ -30,6 +41,26 @@ function formatSchemaError(error: ErrorObject): string {
 			return `must be >= ${String(params.limit)}`;
 		case "maximum":
 			return `must be <= ${String(params.limit)}`;
+		case "exclusiveMinimum":
+			return `must be > ${String(params.limit)}`;
+		case "exclusiveMaximum":
+			return `must be < ${String(params.limit)}`;
+		case "multipleOf":
+			return `must be a multiple of ${String(params.limit)}`;
+		case "not":
+			return `must not match the "not" schema`;
+		case "false":
+			return `is not allowed`;
+		case "if":
+			return `must match the "${params.branch === "else" ? "else" : "then"}" schema`;
+		case "dependencies":
+			return typeof params.property === "string" && typeof params.missingProperty === "string"
+				? `must have property "${params.missingProperty}" when "${params.property}" is present`
+				: `must satisfy the dependencies schema`;
+		case "propertyNames":
+			return `must only have property names allowed by propertyNames`;
+		case "additionalItems":
+			return `must not have additional items`;
 		case "minItems":
 			return `must contain at least ${String(params.limit)} items`;
 		case "maxItems":
