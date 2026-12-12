@@ -1,27 +1,72 @@
 import { parse } from "yaml";
 import { decodeJsonPointer, type RichValidationIssue } from "../../src/validator";
 
-export function normalizeDates(value: unknown): unknown {
-	if (value instanceof Date) {
-		const iso = value.toISOString();
-		return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
-	}
-	if (Array.isArray(value)) return value.map(normalizeDates);
-	if (value && typeof value === "object") {
-		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, normalizeDates(item)]));
-	}
-	return value;
+export interface ParsedNote {
+	frontmatter: Record<string, unknown>;
+	body: string;
+	/** Why the frontmatter block was ignored, when it could not be read. */
+	error?: string;
 }
 
-export function parseNote(text: string): { frontmatter: Record<string, unknown>; body: string } {
-	const match = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(text);
-	if (!match || match.index !== 0) return { frontmatter: {}, body: text };
-	const data: unknown = normalizeDates(parse(match[1] ?? "", { customTags: ["timestamp"] }));
-	if (data != null && (typeof data !== "object" || Array.isArray(data))) {
-		throw new Error("Frontmatter must be a YAML mapping");
+/**
+ * Locate a frontmatter block the way Obsidian does: the note must open with a
+ * bare `---` line, and the block ends at the next bare `---` line (or at the
+ * end of the file). Returns null when the note has no frontmatter.
+ */
+function splitFrontmatter(text: string): { yaml: string; body: string } | null {
+	const open = /^\uFEFF?---\r?\n/.exec(text);
+	if (!open) return null;
+	const start = open[0].length;
+	const close = /---(?:\r?\n|$)/g;
+	close.lastIndex = start;
+	let match: RegExpExecArray | null;
+	while ((match = close.exec(text)) !== null) {
+		if (text.charAt(match.index - 1) === "\n") {
+			return { yaml: text.slice(start, match.index), body: text.slice(match.index + match[0].length) };
+		}
 	}
-	return { frontmatter: (data ?? {}) as Record<string, unknown>, body: text.slice(match[0].length) };
+	return null;
 }
+
+/**
+ * Parse a note's frontmatter with the same YAML settings Obsidian uses (YAML
+ * 1.2 core schema): unquoted dates and times stay strings exactly as written.
+ * Frontmatter that cannot be read is ignored, as Obsidian ignores it, and the
+ * reason is returned in `error` so callers can warn.
+ */
+export function parseNote(text: string): ParsedNote {
+	const block = splitFrontmatter(text);
+	if (!block) return { frontmatter: {}, body: text };
+	let data: unknown;
+	try {
+		data = parse(block.yaml);
+	} catch (error) {
+		const reason = error instanceof Error ? (error.message.split("\n")[0] ?? "").replace(/:\s*$/, "") : String(error);
+		return { frontmatter: {}, body: block.body, error: `Frontmatter is not valid YAML, so its properties were ignored: ${reason}` };
+	}
+	if (data != null && (typeof data !== "object" || Array.isArray(data))) {
+		return { frontmatter: {}, body: block.body, error: "Frontmatter must be a YAML mapping of property names to values, so it was ignored." };
+	}
+	return { frontmatter: (data ?? {}) as Record<string, unknown>, body: block.body };
+}
+
+/**
+ * Tags Obsidian reads from a differently cased `tags` key (`Tags:`, `TAGS:`).
+ * Obsidian matches the key case-insensitively; the lowercase `tags` key is
+ * already handled by buildNoteValidationData.
+ */
+export function frontmatterTagAliases(frontmatter: Record<string, unknown>): string[] {
+	const key = Object.keys(frontmatter).find((name) => /^tags$/i.test(name));
+	if (key === undefined || key === "tags") return [];
+	const value = frontmatter[key];
+	const items = typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+	return items.map((item) => item.trim()).filter((item) => item.length > 0 && !item.includes(" "));
+}
+
+// Obsidian's tag character set: anything except whitespace, general
+// punctuation blocks and the listed ASCII punctuation. Letters in any script,
+// digits, emoji, "_", "-" and "/" are allowed.
+const TAG_PATTERN = /(^|[^\p{L}\p{N}_/])#([^\u2000-\u206F\u2E00-\u2E7F'!"#$%&()*+,.:;<=>?@^`{|}~[\]\\\s]+)/gu;
 
 export function extractInlineTags(body: string): string[] {
 	let fence: { char: string; length: number } | undefined;
@@ -39,8 +84,7 @@ export function extractInlineTags(body: string): string[] {
 	// Backtick runs only delimit a span when a matching-length run follows.
 	const text = lines.join("\n").replace(/(`+)([\s\S]*?)\1(?!`)/g, " ");
 	const tags: string[] = [];
-	const pattern = /(^|[^\w/])#([A-Za-z0-9_][A-Za-z0-9_/-]*)/g;
-	for (const match of text.matchAll(pattern)) {
+	for (const match of text.matchAll(TAG_PATTERN)) {
 		const tag = match[2]!;
 		if (!/^\d+$/.test(tag)) tags.push(tag);
 	}

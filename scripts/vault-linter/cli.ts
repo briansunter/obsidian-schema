@@ -4,7 +4,7 @@ import path from "node:path";
 import { buildNoteValidationData } from "../../src/note-data";
 import { compileConfigFromText } from "../../src/schema-config";
 import { evaluateNote, type RichValidationIssue } from "../../src/validator";
-import { extractInlineTags, matchesField, parseNote } from "./cli-lib";
+import { extractInlineTags, frontmatterTagAliases, matchesField, parseNote } from "./cli-lib";
 
 interface Options {
 	vault: string;
@@ -88,12 +88,17 @@ async function main(): Promise<number> {
 	let notesMatched = 0;
 	let rulesApplied = 0;
 	const issues: RichValidationIssue[] = [];
+	const fileErrors: { filePath: string; message: string }[] = [];
 	for (const file of files) {
 		const relative = path.relative(root, file).split(path.sep).join("/");
-		let note: ReturnType<typeof parseNote>;
-		try { note = parseNote(await readFile(file, "utf8")); }
-		catch (error) { throw new Error(`${relative}: ${error instanceof Error ? error.message : String(error)}`); }
-		const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags: extractInlineTags(note.body), fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
+		const note = parseNote(await readFile(file, "utf8"));
+		if (note.error) {
+			// Obsidian ignores unreadable frontmatter; report it and keep going.
+			fileErrors.push({ filePath: relative, message: note.error });
+			console.error(`${relative}: ${note.error}`);
+		}
+		const allTags = [...frontmatterTagAliases(note.frontmatter), ...extractInlineTags(note.body)];
+		const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags, fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
 		const result = evaluateNote({ data, rules, filePath: relative });
 		if (result.matchedRuleIds.length) notesMatched++;
 		rulesApplied += result.matchedRuleIds.length;
@@ -104,9 +109,9 @@ async function main(): Promise<number> {
 	issues.sort((a, b) => (order.get(a.ruleId)! - order.get(b.ruleId)!) || compare(a.filePath, b.filePath) || compare(a.message, b.message));
 	const byRule: Record<string, number> = Object.create(null) as Record<string, number>;
 	for (const issue of issues) byRule[issue.ruleId] = (byRule[issue.ruleId] ?? 0) + 1;
-	const summary = { filesScanned: files.length, notesMatched, rulesApplied, totalIssues: issues.length, byRule };
+	const summary = { filesScanned: files.length, notesMatched, rulesApplied, totalIssues: issues.length, byRule, fileErrors: fileErrors.length };
 	if (options.format === "json") {
-		console.log(JSON.stringify({ summary, issues: issues.map(({ filePath, ruleId, ruleName, instancePath, keyword, message }) => ({ filePath, ruleId, ruleName, instancePath, keyword, message })) }));
+		console.log(JSON.stringify({ summary, issues: issues.map(({ filePath, ruleId, ruleName, instancePath, keyword, message }) => ({ filePath, ruleId, ruleName, instancePath, keyword, message })), fileErrors }));
 	} else if (options.format === "csv") {
 		console.log(["File path,Rule ID,Rule name,JSON path,Keyword,Message", ...issues.map((issue) => [issue.filePath, issue.ruleId, issue.ruleName, issue.instancePath, issue.keyword, issue.message].map(csvCell).join(","))].join("\n"));
 	} else if (!options.quiet || issues.length) {
@@ -119,7 +124,9 @@ async function main(): Promise<number> {
 			for (const issue of selected) console.log(`  ${issue.filePath} — ${issue.message}`);
 		}
 		console.log(`\nTotals by rule: ${rules.filter((rule) => byRule[rule.rule.id]).map((rule) => `${rule.rule.id}: ${byRule[rule.rule.id]}`).join(", ") || "none"}`);
+		if (fileErrors.length) console.log(`Notes with unreadable frontmatter: ${fileErrors.length} (details on stderr)`);
 	}
+	if (fileErrors.length) return 2;
 	return issues.length ? 1 : 0;
 }
 

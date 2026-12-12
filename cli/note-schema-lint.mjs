@@ -8688,6 +8688,23 @@ var json_schema_draft_07_default = {
 var meta = json_schema_draft_07_default;
 var metaLookup = dereference(meta);
 var containers = /* @__PURE__ */ new Set(["properties", "patternProperties", "items", "allOf", "$ref", "then", "else"]);
+var wrappers = /* @__PURE__ */ new Set(["if", "dependencies", "propertyNames", "additionalItems"]);
+function decodeInstance(location2) {
+  return decodeURIComponent(location2.slice(1));
+}
+function lastSegment(location2) {
+  const pointer = decodeInstance(location2);
+  return pointer.slice(pointer.lastIndexOf("/") + 1).replace(/~1/g, "/").replace(/~0/g, "~");
+}
+function nestedUnder(child, parent) {
+  if (child === parent) return false;
+  if (child.keywordLocation.startsWith(`${parent.keywordLocation}/`)) return true;
+  if (parent.keyword === "if" && parent.keywordLocation.endsWith("/if")) {
+    const base = parent.keywordLocation.slice(0, -"/if".length);
+    if (child.keywordLocation.startsWith(`${base}/then/`) || child.keywordLocation.startsWith(`${base}/else/`)) return true;
+  }
+  return child.keyword === "false" && child.instanceLocation.startsWith(`${parent.instanceLocation}/`);
+}
 function constraintAt(schema, pointer, lookup) {
   let node = schema;
   for (const part of pointer.split("/").slice(1)) {
@@ -8711,6 +8728,17 @@ function describeIssue(issue, value) {
       break;
     case "additionalProperties":
       params.additionalProperty = message.slice('Property "'.length, -'" does not match additional properties schema.'.length);
+      break;
+    case "dependencies": {
+      const match = /^Instance has "(.*)" but does not have "(.*)"\.$/.exec(message);
+      if (match) {
+        params.property = match[1];
+        params.missingProperty = match[2];
+      }
+      break;
+    }
+    case "if":
+      params.branch = message.includes('"else"') ? "else" : "then";
       break;
     case "anyOf":
       message = "must match a schema in anyOf";
@@ -8736,7 +8764,7 @@ function describeIssue(issue, value) {
     default:
       params.limit = value;
   }
-  return { keyword: issue.keyword, instancePath: decodeURIComponent(issue.instanceLocation.slice(1)), schemaPath: issue.keywordLocation, params, message };
+  return { keyword: issue.keyword, instancePath: decodeInstance(issue.instanceLocation), schemaPath: issue.keywordLocation, params, message };
 }
 function prepareSchema(schema, references = []) {
   const shape = validate(schema, meta, "7", metaLookup);
@@ -8755,10 +8783,17 @@ function prepareSchema(schema, references = []) {
     const errors = [];
     for (const issue of result.errors) {
       if (containers.has(issue.keyword)) continue;
+      if (wrappers.has(issue.keyword) && result.errors.some((other) => nestedUnder(other, issue))) continue;
+      const names = result.errors.find((other) => other.keyword === "propertyNames" && nestedUnder(issue, other));
       const value = constraintAt(schema, issue.keywordLocation, lookup);
       if (issue.keyword === "additionalProperties" && value !== false) continue;
-      if (issue.keyword === "false" && errors.some((e) => e.keyword === "additionalProperties" && e.instancePath + "/" + String(e.params.additionalProperty).replace(/~/g, "~0").replace(/\//g, "~1") === decodeURIComponent(issue.instanceLocation.slice(1)))) continue;
-      errors.push(describeIssue(issue, value));
+      if (issue.keyword === "false" && errors.some((e) => e.keyword === "additionalProperties" && e.instancePath + "/" + String(e.params.additionalProperty).replace(/~/g, "~0").replace(/\//g, "~1") === decodeInstance(issue.instanceLocation))) continue;
+      const described = describeIssue(issue, value);
+      if (names) {
+        described.params.propertyName = lastSegment(issue.instanceLocation);
+        described.instancePath = decodeInstance(names.instanceLocation);
+      }
+      errors.push(described);
     }
     check.errors = errors;
     return result.valid;
@@ -8984,13 +9019,21 @@ var EXAMPLE_SCHEMA_FILE_CONTENTS = `${JSON.stringify(
 `;
 
 // src/validator.ts
+function formatValue(value) {
+  return typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+}
 function formatSchemaError(error) {
+  const message = formatKeyword(error);
+  const name = error.params.propertyName;
+  return typeof name === "string" ? `property name ${JSON.stringify(name)} ${message}` : message;
+}
+function formatKeyword(error) {
   const params = error.params;
   switch (error.keyword) {
     case "required":
       return `must have required property "${String(params.missingProperty)}"`;
     case "enum": {
-      const allowed = Array.isArray(params.allowedValues) ? params.allowedValues.join(", ") : String(params.allowedValues);
+      const allowed = Array.isArray(params.allowedValues) ? params.allowedValues.map(formatValue).join(", ") : formatValue(params.allowedValues);
       return `must be one of: ${allowed}`;
     }
     case "type":
@@ -9005,6 +9048,24 @@ function formatSchemaError(error) {
       return `must be >= ${String(params.limit)}`;
     case "maximum":
       return `must be <= ${String(params.limit)}`;
+    case "exclusiveMinimum":
+      return `must be > ${String(params.limit)}`;
+    case "exclusiveMaximum":
+      return `must be < ${String(params.limit)}`;
+    case "multipleOf":
+      return `must be a multiple of ${String(params.limit)}`;
+    case "not":
+      return `must not match the "not" schema`;
+    case "false":
+      return `is not allowed`;
+    case "if":
+      return `must match the "${String(params.branch ?? "then")}" schema`;
+    case "dependencies":
+      return typeof params.property === "string" && typeof params.missingProperty === "string" ? `must have property "${params.missingProperty}" when "${params.property}" is present` : `must satisfy the dependencies schema`;
+    case "propertyNames":
+      return `must only have property names allowed by propertyNames`;
+    case "additionalItems":
+      return `must not have additional items`;
     case "minItems":
       return `must contain at least ${String(params.limit)} items`;
     case "maxItems":
@@ -9154,26 +9215,43 @@ function evaluateNote(args) {
 
 // scripts/vault-linter/cli-lib.ts
 var import_yaml = __toESM(require_dist(), 1);
-function normalizeDates(value) {
-  if (value instanceof Date) {
-    const iso = value.toISOString();
-    return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+function splitFrontmatter(text) {
+  const open = /^\uFEFF?---\r?\n/.exec(text);
+  if (!open) return null;
+  const start = open[0].length;
+  const close = /---(?:\r?\n|$)/g;
+  close.lastIndex = start;
+  let match;
+  while ((match = close.exec(text)) !== null) {
+    if (text.charAt(match.index - 1) === "\n") {
+      return { yaml: text.slice(start, match.index), body: text.slice(match.index + match[0].length) };
+    }
   }
-  if (Array.isArray(value)) return value.map(normalizeDates);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, normalizeDates(item)]));
-  }
-  return value;
+  return null;
 }
 function parseNote(text) {
-  const match = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(text);
-  if (!match || match.index !== 0) return { frontmatter: {}, body: text };
-  const data = normalizeDates((0, import_yaml.parse)(match[1] ?? "", { customTags: ["timestamp"] }));
-  if (data != null && (typeof data !== "object" || Array.isArray(data))) {
-    throw new Error("Frontmatter must be a YAML mapping");
+  const block = splitFrontmatter(text);
+  if (!block) return { frontmatter: {}, body: text };
+  let data;
+  try {
+    data = (0, import_yaml.parse)(block.yaml);
+  } catch (error) {
+    const reason = error instanceof Error ? (error.message.split("\n")[0] ?? "").replace(/:\s*$/, "") : String(error);
+    return { frontmatter: {}, body: block.body, error: `Frontmatter is not valid YAML, so its properties were ignored: ${reason}` };
   }
-  return { frontmatter: data ?? {}, body: text.slice(match[0].length) };
+  if (data != null && (typeof data !== "object" || Array.isArray(data))) {
+    return { frontmatter: {}, body: block.body, error: "Frontmatter must be a YAML mapping of property names to values, so it was ignored." };
+  }
+  return { frontmatter: data ?? {}, body: block.body };
 }
+function frontmatterTagAliases(frontmatter) {
+  const key = Object.keys(frontmatter).find((name) => /^tags$/i.test(name));
+  if (key === void 0 || key === "tags") return [];
+  const value = frontmatter[key];
+  const items = typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+  return items.map((item) => item.trim()).filter((item) => item.length > 0 && !item.includes(" "));
+}
+var TAG_PATTERN = /(^|[^\p{L}\p{N}_/])#([^\u2000-\u206F\u2E00-\u2E7F'!"#$%&()*+,.:;<=>?@^`{|}~[\]\\\s]+)/gu;
 function extractInlineTags(body) {
   let fence;
   const lines = [];
@@ -9189,8 +9267,7 @@ function extractInlineTags(body) {
   }
   const text = lines.join("\n").replace(/(`+)([\s\S]*?)\1(?!`)/g, " ");
   const tags = [];
-  const pattern = /(^|[^\w/])#([A-Za-z0-9_][A-Za-z0-9_/-]*)/g;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(TAG_PATTERN)) {
     const tag = match[2];
     if (!/^\d+$/.test(tag)) tags.push(tag);
   }
@@ -9286,15 +9363,16 @@ async function main() {
   let notesMatched = 0;
   let rulesApplied = 0;
   const issues = [];
+  const fileErrors = [];
   for (const file of files) {
     const relative = path.relative(root, file).split(path.sep).join("/");
-    let note;
-    try {
-      note = parseNote(await readFile(file, "utf8"));
-    } catch (error) {
-      throw new Error(`${relative}: ${error instanceof Error ? error.message : String(error)}`);
+    const note = parseNote(await readFile(file, "utf8"));
+    if (note.error) {
+      fileErrors.push({ filePath: relative, message: note.error });
+      console.error(`${relative}: ${note.error}`);
     }
-    const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags: extractInlineTags(note.body), fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
+    const allTags = [...frontmatterTagAliases(note.frontmatter), ...extractInlineTags(note.body)];
+    const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags, fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
     const result = evaluateNote({ data, rules, filePath: relative });
     if (result.matchedRuleIds.length) notesMatched++;
     rulesApplied += result.matchedRuleIds.length;
@@ -9305,9 +9383,9 @@ async function main() {
   issues.sort((a, b) => order.get(a.ruleId) - order.get(b.ruleId) || compare(a.filePath, b.filePath) || compare(a.message, b.message));
   const byRule = /* @__PURE__ */ Object.create(null);
   for (const issue of issues) byRule[issue.ruleId] = (byRule[issue.ruleId] ?? 0) + 1;
-  const summary = { filesScanned: files.length, notesMatched, rulesApplied, totalIssues: issues.length, byRule };
+  const summary = { filesScanned: files.length, notesMatched, rulesApplied, totalIssues: issues.length, byRule, fileErrors: fileErrors.length };
   if (options.format === "json") {
-    console.log(JSON.stringify({ summary, issues: issues.map(({ filePath, ruleId, ruleName, instancePath, keyword, message }) => ({ filePath, ruleId, ruleName, instancePath, keyword, message })) }));
+    console.log(JSON.stringify({ summary, issues: issues.map(({ filePath, ruleId, ruleName, instancePath, keyword, message }) => ({ filePath, ruleId, ruleName, instancePath, keyword, message })), fileErrors }));
   } else if (options.format === "csv") {
     console.log(["File path,Rule ID,Rule name,JSON path,Keyword,Message", ...issues.map((issue) => [issue.filePath, issue.ruleId, issue.ruleName, issue.instancePath, issue.keyword, issue.message].map(csvCell).join(","))].join("\n"));
   } else if (!options.quiet || issues.length) {
@@ -9322,7 +9400,9 @@ ${rule.rule.id} \u2014 ${rule.rule.name} (${selected.length})`);
     }
     console.log(`
 Totals by rule: ${rules.filter((rule) => byRule[rule.rule.id]).map((rule) => `${rule.rule.id}: ${byRule[rule.rule.id]}`).join(", ") || "none"}`);
+    if (fileErrors.length) console.log(`Notes with unreadable frontmatter: ${fileErrors.length} (details on stderr)`);
   }
+  if (fileErrors.length) return 2;
   return issues.length ? 1 : 0;
 }
 main().then((code) => {
