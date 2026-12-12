@@ -7,6 +7,14 @@ import {
 import type {SchemaConfig} from "../types";
 
 describe("prepareSchema", () => {
+	test("names the location of an invalid schema keyword", () => {
+		type Schema = Parameters<typeof prepareSchema>[0];
+		expect(() => prepareSchema({ properties: { rating: { minimum: "0" } } } as unknown as Schema)).toThrow(
+			'at "/properties/rating/minimum": Value type "string" is invalid. Expected "number".',
+		);
+		expect(() => prepareSchema({ type: "str" } as unknown as Schema)).toThrow('at "/type": Value does not match any of');
+	});
+
 	test("interprets Draft 7 string formats", () => {
 
 		const validate = prepareSchema({type: "string", format: "date"});

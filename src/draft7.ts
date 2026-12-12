@@ -32,17 +32,44 @@ function lastSegment(location: string): string {
 	return pointer.slice(pointer.lastIndexOf("/") + 1).replace(/~1/g, "/").replace(/~0/g, "~");
 }
 
-function nestedUnder(child: OutputUnit, parent: OutputUnit): boolean {
-	if (child === parent) return false;
-	if (child.keywordLocation.startsWith(`${parent.keywordLocation}/`)) return true;
-	// "if" is reported at its own location, but the failing errors live
-	// under the sibling "then" or "else" keyword.
-	if (parent.keyword === "if" && parent.keywordLocation.endsWith("/if")) {
-		const base = parent.keywordLocation.slice(0, -"/if".length);
-		if (child.keywordLocation.startsWith(`${base}/then/`) || child.keywordLocation.startsWith(`${base}/else/`)) return true;
+function instanceWithin(child: OutputUnit, parent: OutputUnit): boolean {
+	return child.instanceLocation === parent.instanceLocation || child.instanceLocation.startsWith(`${parent.instanceLocation}/`);
+}
+
+/** Instance location of the object that owns the key at `location`. */
+function parentInstance(location: string): string {
+	return location.slice(0, location.lastIndexOf("/"));
+}
+
+/** True when `child` is one of the nested errors that explains `wrapper`. */
+function explains(child: OutputUnit, wrapper: OutputUnit): boolean {
+	if (child === wrapper || !instanceWithin(child, wrapper)) return false;
+	switch (wrapper.keyword) {
+		case "if": {
+			// "if" is reported at its own location, but the failing errors
+			// live under the sibling "then" or "else" keyword.
+			if (!wrapper.keywordLocation.endsWith("/if")) return false;
+			const base = wrapper.keywordLocation.slice(0, -"/if".length);
+			return child.keywordLocation.startsWith(`${base}/then/`) || child.keywordLocation.startsWith(`${base}/else/`);
+		}
+		case "dependencies": {
+			// Only the schema form has nested errors; the array form's own
+			// message is the explanation. Match the dependency's key.
+			const key = /^Instance has "(.*)" but does not match dependant schema\.$/.exec(wrapper.error)?.[1];
+			if (key === undefined) return false;
+			const escaped = encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1"));
+			return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/${escaped}/`);
+		}
+		case "propertyNames":
+			return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) && parentInstance(child.instanceLocation) === wrapper.instanceLocation;
+		case "additionalItems":
+			// The evaluator reports a `false` subschema at the item's instance
+			// location only, without the keyword path.
+			return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) ||
+				(child.keyword === "false" && child.instanceLocation !== wrapper.instanceLocation);
+		default:
+			return false;
 	}
-	// The evaluator reports a `false` subschema at the instance location only.
-	return child.keyword === "false" && child.instanceLocation.startsWith(`${parent.instanceLocation}/`);
 }
 
 // The evaluator reports the route through each $ref. Follow that same route to
@@ -95,10 +122,28 @@ function describeIssue(issue: OutputUnit, value: unknown): SchemaIssue {
 	return { keyword: issue.keyword, instancePath: decodeInstance(issue.instanceLocation), schemaPath: issue.keywordLocation, params, message };
 }
 
+const metaContainers = new Set([...containers, "additionalProperties", "anyOf", "oneOf", "dependencies"]);
+
+/**
+ * Explain why a schema is not valid Draft 7: the first specific failure at the
+ * deepest location in the schema, with that location as a JSON Pointer.
+ */
+function describeSchemaError(errors: readonly OutputUnit[]): string {
+	const depth = (unit: OutputUnit) => unit.instanceLocation.split("/").length;
+	const leaves = errors.filter((unit) => !metaContainers.has(unit.keyword));
+	const pool = leaves.length ? leaves : errors;
+	const deepest = Math.max(...pool.map(depth));
+	const chosen = pool.find((unit) => depth(unit) === deepest);
+	if (!chosen) return "Invalid Draft 7 schema";
+	const pointer = decodeInstance(chosen.instanceLocation);
+	const message = chosen.error.replace(/^Instance\b/, "Value");
+	return pointer ? `at "${pointer}": ${message}` : message;
+}
+
 /** Prepare a local Draft 7 schema for repeated interpretation. No JavaScript is generated. */
 export function prepareSchema(schema: Schema | boolean, references: readonly Schema[] = []): ValidateFunction {
 	const shape = validate(schema, meta, "7", metaLookup);
-	if (!shape.valid) throw new Error(shape.errors[shape.errors.length - 1]?.error ?? "Invalid Draft 7 schema");
+	if (!shape.valid) throw new Error(describeSchemaError(shape.errors));
 	const lookup: Lookup = Object.create(null) as Lookup;
 	for (const reference of references) dereference(reference, lookup);
 	dereference(schema, lookup);
@@ -113,10 +158,10 @@ export function prepareSchema(schema: Schema | boolean, references: readonly Sch
 		const errors: SchemaIssue[] = [];
 		for (const issue of result.errors) {
 			if (containers.has(issue.keyword)) continue;
-			if (wrappers.has(issue.keyword) && result.errors.some((other) => nestedUnder(other, issue))) continue;
+			if (wrappers.has(issue.keyword) && result.errors.some((other) => explains(other, issue))) continue;
 			// A propertyNames subschema validates the key itself: report it on
 			// the object that owns the key, naming the offending key.
-			const names = result.errors.find((other) => other.keyword === "propertyNames" && nestedUnder(issue, other));
+			const names = result.errors.find((other) => other.keyword === "propertyNames" && explains(issue, other));
 			const value = constraintAt(schema, issue.keywordLocation, lookup);
 			if (issue.keyword === "additionalProperties" && value !== false) continue;
 			if (issue.keyword === "false" && errors.some((e) => e.keyword === "additionalProperties" &&

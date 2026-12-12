@@ -410,10 +410,16 @@ describe("validateNote — composite errors", () => {
 		expect(issues.map((issue) => issue.keyword).sort()).toEqual(["anyOf", "required"]);
 	});
 
+	test("type-only alternatives list the accepted types", () => {
+		const rule = compile({ id: "r", name: "r", schema: { properties: { value: { anyOf: [{ type: "string" }, { type: "number" }] } } } });
+		const issues = validateNote({ data: makeData({ value: true }), rules: [rule], filePath: "x.md" });
+		expect(issues.map((issue) => [issue.instancePath, issue.message])).toEqual([["value", "must be string or number"]]);
+	});
+
 	test("non-required or repeated failures retain the default message", () => {
 		for (const schema of [
-			{ properties: { value: { anyOf: [{ type: "string" }, { type: "number" }] } } },
 			{ anyOf: [{ required: ["a"] }, { required: ["a"] }] },
+			{ anyOf: [{ required: ["a", "b"] }, { required: ["c"] }] },
 			{ anyOf: [{ required: ["a"] }, { properties: { value: { type: "number" } } }] },
 		]) {
 			const rule = compile({ id: "r", name: "r", schema });
@@ -907,6 +913,42 @@ describe("validateNote — Draft 7 keyword messages", () => {
 		expect(issuesFor({ properties: { v: { enum: [1, "two", null, { a: 1 }] } } }, { v: 3 })).toEqual([
 			["v", 'must be one of: 1, two, null, {"a":1}'],
 		]);
+	});
+
+	test("dependencies keep the array form when a schema form also fails", () => {
+		expect(issuesFor({ dependencies: { a: ["b"], c: { required: ["d"] } } }, { a: 1, c: 1 })).toEqual([
+			["note", 'must have property "b" when "a" is present'],
+			["note", 'must have required property "d"'],
+		]);
+	});
+
+	test("propertyNames in array items reports each item's own key", () => {
+		const schema = { properties: { list: { type: "array", items: { propertyNames: { pattern: "^[a-z]+$" } } } } };
+		expect(issuesFor(schema, { list: [{ BAD1: 1 }, { BAD2: 2 }] })).toEqual([
+			["list[0]", 'property name "BAD1" must match pattern ^[a-z]+$'],
+			["list[1]", 'property name "BAD2" must match pattern ^[a-z]+$'],
+		]);
+	});
+
+	test("propertyNames does not claim an unrelated false property", () => {
+		const schema = { propertyNames: { pattern: "^[a-z$]+$" }, properties: { bad: false } };
+		expect(issuesFor(schema, { BAD: 1, bad: 2 })).toEqual([
+			["note", 'property name "BAD" must match pattern ^[a-z$]+$'],
+			["bad", "is not allowed"],
+		]);
+	});
+
+	test("required alternatives only collapse when each is one property of the same object", () => {
+		expect(issuesFor({ anyOf: [{ required: ["a"] }, { properties: { nested: { required: ["b"] } } }] }, { nested: {} })).toEqual([
+			["note", "must match a schema in anyOf"],
+		]);
+	});
+
+	test("the nullable anyOf pattern reports the real constraint", () => {
+		const schema = { properties: { year: { anyOf: [{ type: "null" }, { type: "integer", maximum: 2100 }] } } };
+		expect(issuesFor(schema, { year: 9999 })).toEqual([["year", "must be <= 2100"]]);
+		expect(issuesFor(schema, { year: "soon" })).toEqual([["year", "must be null or integer"]]);
+		expect(issuesFor(schema, { year: null })).toEqual([]);
 	});
 
 	test("unquoted YAML dates arrive as strings, so string formats apply", () => {

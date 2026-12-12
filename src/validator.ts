@@ -95,12 +95,35 @@ function isBranchError(error: ErrorObject, composite: ErrorObject): boolean {
 		(error.instancePath === parent || error.instancePath.startsWith(`${parent}/`));
 }
 
+/** Group a composite's branch errors by branch index (`…/anyOf/<i>/…`). */
+function groupBranches(composite: ErrorObject, branches: ErrorObject[]): ErrorObject[][] {
+	const groups = new Map<string, ErrorObject[]>();
+	for (const branch of branches) {
+		const index = branch.schemaPath.slice(composite.schemaPath.length + 1).split("/")[0] ?? "";
+		const group = groups.get(index) ?? [];
+		group.push(branch);
+		groups.set(index, group);
+	}
+	return [...groups.values()];
+}
+
 function compositeMessage(error: ErrorObject, branches: ErrorObject[]): string {
 	if (branches.length === 0) return formatSchemaError(error);
+	const groups = groupBranches(error, branches);
+	// Every branch rejected only the value's type: list the accepted types.
+	const types = groups.map((group) => group.length === 1 && group[0]?.keyword === "type" &&
+		group[0].instancePath === error.instancePath && typeof group[0].params.type === "string" ? group[0].params.type : undefined);
+	if (types.length > 1 && types.every((type) => type !== undefined)) {
+		return `must be ${formatTypeParam([...new Set(types)])}`;
+	}
 	const names: string[] = [];
-	for (const branch of branches) {
-		const name = (branch.params).missingProperty;
-		if (branch.keyword !== "required" || typeof name !== "string" || names.includes(name)) {
+	// Only "a or b" when every branch fails on exactly one missing property
+	// of this same object; anything else would misstate the requirement.
+	for (const group of groups) {
+		const branch = group[0];
+		const name = branch?.params.missingProperty;
+		if (group.length !== 1 || branch?.keyword !== "required" || branch.instancePath !== error.instancePath ||
+			typeof name !== "string" || names.includes(name)) {
 			return formatSchemaError(error);
 		}
 		names.push(name);
@@ -127,6 +150,23 @@ function formatTypeParam(type: unknown): string {
 	const head = parts.slice(0, -1).join(", ");
 	const tail = parts[parts.length - 1];
 	return `${head}, or ${tail}`;
+}
+
+/**
+ * For an anyOf where every branch but one fails only on its type (the common
+ * nullable pattern `anyOf: [{type: "null"}, {type: "integer", maximum: 10}]`),
+ * the remaining branch's errors say what is actually wrong with the value.
+ */
+function explainingBranch(composite: ErrorObject, branches: ErrorObject[]): ErrorObject[] | undefined {
+	if (composite.keyword !== "anyOf") return undefined;
+	const typeOnly = (group: ErrorObject[]) =>
+		group.every((e) => e.keyword === "type" && e.instancePath === composite.instancePath);
+	const groups = groupBranches(composite, branches);
+	const informative = groups.filter((group) => !typeOnly(group));
+	if (groups.length < 2 || informative.length !== 1) return undefined;
+	const chosen = informative[0]!;
+	if (chosen.some(isComposite)) return undefined;
+	return chosen;
 }
 
 export interface RichValidationIssue extends ValidationIssue {
@@ -242,20 +282,27 @@ export function evaluateNote(args: {
 
 		const errors = compiled.schema.errors ?? [];
 		const composites = errors.filter(isComposite);
+		const push = (err: ErrorObject, message: string) => issues.push({
+			filePath,
+			ruleId: compiled.rule.id,
+			ruleName: compiled.rule.name,
+			instancePath: formatInstancePath(err.instancePath ?? ""),
+			message,
+			keyword: err.keyword,
+			jsonPointer: err.instancePath ?? "",
+			schemaPath: err.schemaPath,
+			params: { ...((err.params) ?? {}) },
+		});
 		for (const err of errors) {
 			if (composites.some((composite) => isBranchError(err, composite))) continue;
-			const branches = isComposite(err) ? errors.filter((candidate) => isBranchError(candidate, err)) : [];
-			issues.push({
-				filePath,
-				ruleId: compiled.rule.id,
-				ruleName: compiled.rule.name,
-				instancePath: formatInstancePath(err.instancePath ?? ""),
-				message: isComposite(err) ? compositeMessage(err, branches) : formatSchemaError(err),
-				keyword: err.keyword,
-				jsonPointer: err.instancePath ?? "",
-				schemaPath: err.schemaPath,
-				params: { ...((err.params) ?? {}) },
-			});
+			if (!isComposite(err)) {
+				push(err, formatSchemaError(err));
+				continue;
+			}
+			const branches = errors.filter((candidate) => isBranchError(candidate, err));
+			const explaining = explainingBranch(err, branches);
+			if (explaining) for (const branchError of explaining) push(branchError, formatSchemaError(branchError));
+			else push(err, compositeMessage(err, branches));
 		}
 	}
 
