@@ -78,7 +78,7 @@ A rule fires only when its selector matches. Notes that match no rule are silent
 
 Each note is converted into a JSON object before validation:
 
-- **Frontmatter** — every YAML key becomes a top-level property. Values keep the types Obsidian's YAML 1.2 parser gives them: strings, numbers, booleans (`true`/`false` only; `yes` is a string), `null`, arrays and nested objects. Dates and times are **strings exactly as written**: `date: 2024-05-01` arrives as `"2024-05-01"`. If the frontmatter isn't valid YAML (a duplicate key, for example), Obsidian ignores it, and the note is checked as if it had no properties.
+- **Frontmatter** — every YAML key becomes a top-level property. Values keep the types Obsidian's YAML 1.2 parser gives them: strings, numbers, booleans (`true`/`false` only; `yes` is a string), `null`, arrays and nested objects. Dates and times are **strings exactly as written**: `date: 2024-05-01` arrives as `"2024-05-01"`. If the frontmatter isn't valid YAML (a duplicate key, for example), the note gets a **Frontmatter does not parse** result instead of a check. Frontmatter holding only comments counts as empty.
 - **`tags`** — frontmatter tag values and inline `#tag` references in the body are merged into a single normalized `tags: string[]`. Leading `#` is stripped, entries are trimmed, and duplicates are removed. If frontmatter has `tags: foo` (a single string), it is wrapped into `["foo"]`. A note with no tags gets `tags: []`, so the key is always present.
 - **`$file`** — a reserved object with `{ path, basename, extension }`. Use this for folder-anchored or filename-anchored selectors. A user frontmatter key called `$file` is overwritten by file metadata.
 - **Body content** — not validated in this version.
@@ -329,7 +329,7 @@ The local validator supports string formats, so `format: "uri"`, `format: "email
 
 Notes accumulate ad-hoc fields (`aliases`, `cssclass`, plugin-specific keys). Forbidding extras tends to spam the sidebar. Validate the fields you care about and leave the rest alone.
 
-If you do need a closed shape, remember that every note also carries the computed `tags` and `$file` keys. List them in `properties` (for example `"tags": {}, "$file": {}`), or every note will report them as additional properties. The same applies to `propertyNames`.
+If you do need a closed shape, a top-level `additionalProperties` ignores the keys the plugin adds: `$file` always, and `tags` when the note has no `tags` property in its frontmatter. A `tags` property you wrote still counts. `propertyNames` still sees both keys. Inside `anyOf`/`oneOf` branches the exemption doesn't apply, so keep `additionalProperties` at the top level.
 
 ## Worked examples
 
@@ -510,7 +510,7 @@ The selector didn't match. Open the note, run **Note Schema: Validate current no
 Obsidian's date & time values (`2020-08-21T10:30:00`) have no time zone, and `format: "date-time"` requires one. Use a `pattern` instead (see [Dates](#dates)). Plain dates (`2024-05-01`) pass `format: "date"`.
 
 **A note reports missing properties that are in its frontmatter.**
-Its frontmatter is probably not valid YAML (a duplicate key, a tab used for indentation, or a stray `---`). Obsidian ignores unreadable frontmatter, so the note is checked as if it had none. The command-line linter names these notes on stderr.
+Its frontmatter is probably not valid YAML (a duplicate key, a tab used for indentation, or a stray `---`). Obsidian drops unreadable frontmatter. Such a note shows **Frontmatter does not parse** as its result instead of being checked as if it had no properties. The command-line linter reports it the same way.
 
 **Optional integer/string fields trip on `null`.**
 A YAML key with no value (`year:`) is `null`. Wrap optional typed fields with `anyOf: [{ "type": "null" }, …]`.
@@ -577,8 +577,8 @@ Exit status is 0 for no issues, 1 for issues, and 2 for usage, input, or configu
 errors (reported on stderr). Inline tags in fenced and inline code are excluded.
 Frontmatter is parsed with the same YAML 1.2 rules as Obsidian, so values such as dates
 stay strings as written. A note whose frontmatter can't be read is reported on stderr
-and in the JSON `fileErrors` list. It is then checked as if it had no properties (as in
-Obsidian), the run continues, and the exit status is 2.
+and in the JSON `fileErrors` list instead of being validated, as in the plugin. The run
+continues, and the exit status is 2.
 
 ## License
 
