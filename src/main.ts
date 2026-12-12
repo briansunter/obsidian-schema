@@ -47,6 +47,7 @@ export default class SchemaPlugin extends Plugin {
 	private fileValidators = new Map<string, Debouncer<[TFile], void>>();
 	private debouncedReload: Debouncer<[], void> | null = null;
 	private unsubscribeStatusBar: (() => void) | null = null;
+	private unloaded = false;
 	/**
 	 * Applies saved schema-path changes. Owned by the plugin — not the
 	 * settings panel — so closing settings cannot cancel a required reload.
@@ -106,9 +107,13 @@ export default class SchemaPlugin extends Plugin {
 			this.updateStatusBar(),
 		);
 
-		this.registerVaultListeners();
-
 		this.app.workspace.onLayoutReady(() => {
+			if (this.unloaded) return;
+			// Obsidian fires "create" for every existing file while the vault
+			// loads. Listening only once the layout is ready avoids observing
+			// (and, with automatic validation on, validating) every note at
+			// startup regardless of the "Validate on startup" setting.
+			this.registerVaultListeners();
 			void (async () => {
 				try {
 					await this.service.reloadConfig();
@@ -123,6 +128,7 @@ export default class SchemaPlugin extends Plugin {
 	}
 
 	onunload() {
+		this.unloaded = true;
 		this.disposeFileValidators();
 		this.debouncedReload?.cancel();
 		this.debouncedReload = null;
