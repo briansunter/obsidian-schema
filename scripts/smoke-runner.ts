@@ -33,6 +33,7 @@ function obsidianStub(): Record<string, unknown> {
 		debounce: () => noop,
 		setIcon: noop,
 		getAllTags: () => [],
+		parseYaml: () => null,
 	};
 }
 

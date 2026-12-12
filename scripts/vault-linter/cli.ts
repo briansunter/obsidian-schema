@@ -119,7 +119,7 @@ async function main(): Promise<number> {
 		console.log(["File path,Rule ID,Rule name,JSON path,Keyword,Message", ...issues.map((issue) => [issue.filePath, issue.ruleId, issue.ruleName, issue.instancePath, issue.keyword, issue.message].map(csvCell).join(","))].join("\n"));
 	} else if (!options.quiet || issues.length) {
 		console.log(`Files scanned: ${files.length}; notes matched: ${notesMatched}; rules applied: ${rulesApplied}; total issues: ${issues.length}`);
-		if (!issues.length) console.log("No issues");
+		if (!issues.length) console.log(fileErrors.length ? "No schema issues in the notes that could be read" : "No issues");
 		for (const rule of rules) {
 			const selected = issues.filter((issue) => issue.ruleId === rule.rule.id);
 			if (!selected.length) continue;

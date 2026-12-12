@@ -8805,7 +8805,7 @@ function describeSchemaError(errors) {
   const message = chosen.error.replace(/^Instance\b/, "Value");
   return pointer ? `at "${pointer}": ${message}` : message;
 }
-var schemaMaps = ["properties", "patternProperties", "definitions", "dependencies"];
+var schemaMaps = ["properties", "patternProperties", "definitions", "$defs", "dependencies"];
 var schemaSingles = ["additionalItems", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "items"];
 var schemaLists = ["allOf", "anyOf", "oneOf", "items"];
 function guardIntegers(node) {
@@ -8825,6 +8825,7 @@ function guardIntegers(node) {
   }
   return out;
 }
+var TOP_LEVEL_AP = /^#(?:\/allOf\/\d+|\/\$ref)*\/additionalProperties$/;
 function exemptKeyOf(location2, exemptKeys) {
   const key = decodeInstance(location2).split("/")[1]?.replace(/~1/g, "/").replace(/~0/g, "~");
   return key !== void 0 && exemptKeys.has(key) ? key : void 0;
@@ -8848,13 +8849,14 @@ function prepareSchema(original, originalReferences = []) {
     const exempted = /* @__PURE__ */ new Set();
     if (exemptKeys?.size) {
       for (const wrapper of result.errors) {
-        if (wrapper.keyword !== "additionalProperties" || wrapper.instanceLocation !== "#") continue;
+        if (wrapper.keyword !== "additionalProperties" || !TOP_LEVEL_AP.test(wrapper.keywordLocation)) continue;
         const key = /^Property "(.*)" does not match additional properties schema\.$/.exec(wrapper.error)?.[1];
         if (key === void 0 || !exemptKeys.has(key)) continue;
         exempted.add(wrapper);
         for (const unit of result.errors) {
-          const under = unit.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) || unit.keyword === "false" && unit.keywordLocation === unit.instanceLocation;
-          if (under && exemptKeyOf(unit.instanceLocation, exemptKeys) === key) exempted.add(unit);
+          const own = unit.keyword === "false" && unit.keywordLocation === unit.instanceLocation && unit.instanceLocation === `#/${encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1")).replace(/#/g, "%23")}`;
+          const nested = unit.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) && exemptKeyOf(unit.instanceLocation, exemptKeys) === key;
+          if (own || nested) exempted.add(unit);
         }
       }
     }
@@ -8862,7 +8864,7 @@ function prepareSchema(original, originalReferences = []) {
     for (const issue of result.errors) {
       if (exempted.has(issue)) continue;
       if (containers.has(issue.keyword)) continue;
-      if (wrappers.has(issue.keyword) && result.errors.some((other) => explains(other, issue))) continue;
+      if (wrappers.has(issue.keyword) && result.errors.some((other) => !exempted.has(other) && explains(other, issue))) continue;
       const names = result.errors.find((other) => other.keyword === "propertyNames" && explains(issue, other));
       const value = constraintAt(schema, issue.keywordLocation, lookup);
       if (issue.keyword === "additionalProperties" && value !== false) continue;
@@ -9517,7 +9519,7 @@ async function main() {
     console.log(["File path,Rule ID,Rule name,JSON path,Keyword,Message", ...issues.map((issue) => [issue.filePath, issue.ruleId, issue.ruleName, issue.instancePath, issue.keyword, issue.message].map(csvCell).join(","))].join("\n"));
   } else if (!options.quiet || issues.length) {
     console.log(`Files scanned: ${files.length}; notes matched: ${notesMatched}; rules applied: ${rulesApplied}; total issues: ${issues.length}`);
-    if (!issues.length) console.log("No issues");
+    if (!issues.length) console.log(fileErrors.length ? "No schema issues in the notes that could be read" : "No issues");
     for (const rule of rules) {
       const selected = issues.filter((issue) => issue.ruleId === rule.rule.id);
       if (!selected.length) continue;

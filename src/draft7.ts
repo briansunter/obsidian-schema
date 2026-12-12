@@ -148,7 +148,7 @@ function describeSchemaError(errors: readonly OutputUnit[]): string {
 	return pointer ? `at "${pointer}": ${message}` : message;
 }
 
-const schemaMaps = ["properties", "patternProperties", "definitions", "dependencies"];
+const schemaMaps = ["properties", "patternProperties", "definitions", "$defs", "dependencies"];
 const schemaSingles = ["additionalItems", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "items"];
 const schemaLists = ["allOf", "anyOf", "oneOf", "items"];
 
@@ -175,6 +175,13 @@ function guardIntegers(node: unknown): unknown {
 	}
 	return out;
 }
+
+/**
+ * additionalProperties that applies to the note object itself: at the root or
+ * reached only through allOf or $ref. Inside if/then/else, anyOf, oneOf, not
+ * or dependencies the exemption is not applied.
+ */
+const TOP_LEVEL_AP = /^#(?:\/allOf\/\d+|\/\$ref)*\/additionalProperties$/;
 
 /** Instance location of an exempt top-level key, if the location is under one. */
 function exemptKeyOf(location: string, exemptKeys: ReadonlySet<string>): string | undefined {
@@ -204,14 +211,18 @@ export function prepareSchema(original: Schema | boolean, originalReferences: re
 		const exempted = new Set<OutputUnit>();
 		if (exemptKeys?.size) {
 			for (const wrapper of result.errors) {
-				if (wrapper.keyword !== "additionalProperties" || wrapper.instanceLocation !== "#") continue;
+				if (wrapper.keyword !== "additionalProperties" || !TOP_LEVEL_AP.test(wrapper.keywordLocation)) continue;
 				const key = /^Property "(.*)" does not match additional properties schema\.$/.exec(wrapper.error)?.[1];
 				if (key === undefined || !exemptKeys.has(key)) continue;
 				exempted.add(wrapper);
 				for (const unit of result.errors) {
-					const under = unit.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) ||
-						(unit.keyword === "false" && unit.keywordLocation === unit.instanceLocation);
-					if (under && exemptKeyOf(unit.instanceLocation, exemptKeys) === key) exempted.add(unit);
+					// The false form reports the key itself at #/<key>; the
+					// schema form nests under the wrapper's keyword location.
+					const own = unit.keyword === "false" && unit.keywordLocation === unit.instanceLocation &&
+						unit.instanceLocation === `#/${encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1")).replace(/#/g, "%23")}`;
+					const nested = unit.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) &&
+						exemptKeyOf(unit.instanceLocation, exemptKeys) === key;
+					if (own || nested) exempted.add(unit);
 				}
 			}
 		}
@@ -219,7 +230,7 @@ export function prepareSchema(original: Schema | boolean, originalReferences: re
 		for (const issue of result.errors) {
 			if (exempted.has(issue)) continue;
 			if (containers.has(issue.keyword)) continue;
-			if (wrappers.has(issue.keyword) && result.errors.some((other) => explains(other, issue))) continue;
+			if (wrappers.has(issue.keyword) && result.errors.some((other) => !exempted.has(other) && explains(other, issue))) continue;
 			// A propertyNames subschema validates the key itself: report it on
 			// the object that owns the key, naming the offending key.
 			const names = result.errors.find((other) => other.keyword === "propertyNames" && explains(issue, other));

@@ -70,6 +70,40 @@ describe("plugin and CLI agree", () => {
 	}
 });
 
+describe("additionalProperties exemption scope", () => {
+	function check(schema: Record<string, unknown>, frontmatter: Record<string, unknown>) {
+		const config = JSON.stringify({ version: 1, rules: [{ id: "r", name: "R", schema }] });
+		const data = buildNoteValidationData({ frontmatter, allTags: [], fileMeta: { path: "a.md", basename: "a", extension: "md" } });
+		return evaluateNote({ data, rules: compileConfigFromText(config).compiledRules, filePath: "a.md" }).issues.map((i) => i.message);
+	}
+	const closed = { properties: { title: {} }, additionalProperties: false };
+
+	test("applies at the root, through allOf and through $ref", () => {
+		expect(check(closed, { title: "t" })).toEqual([]);
+		expect(check({ allOf: [closed] }, { title: "t" })).toEqual([]);
+		expect(check({ definitions: { c: closed }, $ref: "#/definitions/c" }, { title: "t" })).toEqual([]);
+	});
+
+	test("does not apply inside if/then or anyOf, and never yields an empty failure", () => {
+		const viaThen = check({ if: { required: ["title"] }, then: closed }, { title: "t" });
+		expect(viaThen).toContain('must not have additional property "$file"');
+		const viaAnyOf = check({ anyOf: [{ ...closed, required: ["x"] }, { ...closed, required: ["y"] }] }, { title: "t" });
+		expect(viaAnyOf).toEqual(["must match a schema in anyOf"]);
+	});
+
+	test("does not swallow an unrelated false subschema on an injected key", () => {
+		const schema = { allOf: [{ properties: { tags: { type: "array", items: false } } }, closed] };
+		const config = JSON.stringify({ version: 1, rules: [{ id: "r", name: "R", schema }] });
+		const data = buildNoteValidationData({ frontmatter: { title: "t" }, allTags: ["#x"], fileMeta: { path: "a.md", basename: "a", extension: "md" } });
+		const result = evaluateNote({ data, rules: compileConfigFromText(config).compiledRules, filePath: "a.md" });
+		expect(result.issues.map((i) => [i.instancePath, i.message])).toEqual([["tags[0]", "is not allowed"]]);
+	});
+
+	test(".inf is rejected under $defs too", () => {
+		expect(check({ $defs: { n: { type: "integer" } }, properties: { count: { $ref: "#/$defs/n" } } }, { count: Infinity })).toEqual(["must be integer"]);
+	});
+});
+
 describe("frontmatter that does not parse", () => {
 	const yamlSection = (lines: number) => ({ sections: [{ type: "yaml", position: { start: { line: 0, col: 0, offset: 0 }, end: { line: lines, col: 3, offset: 0 } } }] });
 
@@ -94,6 +128,17 @@ describe("frontmatter that does not parse", () => {
 		expect(service.getState().noteOutcomes?.[file.path]?.kind).toBe("valid");
 		expect(service.getState().fileErrors?.[file.path]).toBeUndefined();
 		expect(cliResult(text)).toEqual({ issues: [], error: undefined });
+	});
+
+	test("a scan that only saw comment-only frontmatter does not stay failed", async () => {
+		const text = "---\n# only a comment\n---\n";
+		const { service } = plugin(text, yamlSection(2));
+		await service.reloadConfig();
+		await service.validateVault();
+		for (let i = 0; i < 5; i++) await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(service.getState().lastRunStatus).toBe("ok");
+		expect(service.getValidationSummary().status).toBe("clean");
 	});
 
 	test("an empty fence pair is not flagged", async () => {

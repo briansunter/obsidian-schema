@@ -509,7 +509,7 @@ The selector didn't match. Open the note, run **Note Schema: Validate current no
 **Date-time validation fails even though the value looks right.**
 Obsidian's date & time values (`2020-08-21T10:30:00`) have no time zone, and `format: "date-time"` requires one. Use a `pattern` instead (see [Dates](#dates)). Plain dates (`2024-05-01`) pass `format: "date"`.
 
-**A note reports missing properties that are in its frontmatter.**
+**A note shows "Frontmatter does not parse".**
 Its frontmatter is probably not valid YAML (a duplicate key, a tab used for indentation, or a stray `---`). Obsidian drops unreadable frontmatter. Such a note shows **Frontmatter does not parse** as its result instead of being checked as if it had no properties. The command-line linter reports it the same way.
 
 **Optional integer/string fields trip on `null`.**

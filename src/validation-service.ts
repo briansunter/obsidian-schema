@@ -147,6 +147,7 @@ export class ValidationService {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.emptyFrontmatter.clear();
 		// Invalidate any in-flight work so stale results are dropped.
 		this.requestedGeneration += 1;
 		this.activeSnapshot = {
@@ -390,30 +391,51 @@ export class ValidationService {
 		return this.emptyFrontmatter.get(file.path) !== ValidationService.stampOf(file);
 	}
 
-	/** Read flagged frontmatter once; revalidate if it only holds comments. */
+	/**
+	 * Read flagged frontmatter once per file version; revalidate if it only
+	 * holds comments. Keyed by path and stamp so an edit during a read gets
+	 * its own check; the path is captured because renames mutate TFile.path.
+	 */
 	private async confirmFrontmatter(file: TFile): Promise<void> {
-		if (this.confirmingFrontmatter.has(file.path)) return;
-		this.confirmingFrontmatter.add(file.path);
+		const path = file.path;
+		const stamp = ValidationService.stampOf(file);
+		const key = `${path}|${stamp}`;
+		if (this.confirmingFrontmatter.has(key)) return;
+		this.confirmingFrontmatter.add(key);
 		try {
-			const stamp = ValidationService.stampOf(file);
 			const block = splitFrontmatter(await this.app.vault.cachedRead(file));
-			if (this.disposed) return;
-			let empty = block === null;
-			if (block) {
-				try {
-					empty = parseYaml(block.yaml) == null;
-				} catch {
-					empty = false;
-				}
+			if (this.disposed || block === null) return;
+			let empty: boolean;
+			try {
+				empty = parseYaml(block.yaml) == null;
+			} catch {
+				empty = false;
 			}
 			if (!empty) return;
-			this.emptyFrontmatter.set(file.path, stamp);
-			if (this.vaultLookup(file.path) === file && ValidationService.stampOf(file) === stamp) this.validateFile(file);
+			if (file.path !== path || this.vaultLookup(path) !== file || ValidationService.stampOf(file) !== stamp) return;
+			this.emptyFrontmatter.set(path, stamp);
+			this.validateFile(file);
+			this.settleRunStatus();
 		} catch (err) {
 			console.error("note-schema: could not read frontmatter", err);
 		} finally {
-			this.confirmingFrontmatter.delete(file.path);
+			this.confirmingFrontmatter.delete(key);
 		}
+	}
+
+	/**
+	 * After a late single-note correction, a finished scan's "failed" or
+	 * "partial" verdict may no longer hold; recompute it from current state.
+	 */
+	private settleRunStatus(): void {
+		if (this.disposed || this.state.isRunning) return;
+		const status = this.state.lastRunStatus;
+		if (status !== "failed" && status !== "partial") return;
+		const errors = Object.keys(this.state.fileErrors ?? {}).length;
+		const pending = (this.state.pendingFiles ?? []).length;
+		const total = Object.keys(this.state.noteOutcomes ?? {}).length;
+		const next = errors > 0 ? (total > 0 && errors >= total ? "failed" : "partial") : pending > 0 ? "partial" : "ok";
+		if (next !== status) this.setState({ lastRunStatus: next });
 	}
 
 	private buildDataForFile(file: TFile) {
@@ -631,6 +653,7 @@ export class ValidationService {
 
 	removeFile(path: string): void {
 		if (this.disposed) return;
+		this.emptyFrontmatter.delete(path);
 		this.markDeleted(path);
 		const hasIssue = path in this.state.issuesByFile;
 		const hasError = path in (this.state.fileErrors ?? {});
@@ -655,6 +678,9 @@ export class ValidationService {
 	/** Remove every tracked result at or under a folder path. */
 	removeFolder(folderPath: string): void {
 		if (this.disposed) return;
+		for (const path of [...this.emptyFrontmatter.keys()]) {
+			if (ValidationService.isDescendantOrSelf(path, folderPath)) this.emptyFrontmatter.delete(path);
+		}
 		// Bump the epoch first so in-flight scans drop these candidates even
 		// when they were never individually tracked in noteRev.
 		this.folderGens.set(folderPath, (this.folderGens.get(folderPath) ?? 0) + 1);
@@ -703,6 +729,7 @@ export class ValidationService {
 
 	renameFile(oldPath: string, newFile: TFile): void {
 		if (this.disposed) return;
+		this.emptyFrontmatter.delete(oldPath);
 		this.markDeleted(oldPath);
 		const next = { ...this.state.issuesByFile };
 		delete next[oldPath];
@@ -800,6 +827,9 @@ export class ValidationService {
 			if (!this.disposed) {
 				try {
 					this.setState({ isRunning: false, scanProgress: null });
+					// A note corrected while the scan was finishing may have
+					// resolved the errors the scan's verdict counted.
+					if (completion.kind === "completed") this.settleRunStatus();
 				} catch (err) {
 					console.error("ValidationService failed to reset running flag:", err);
 				}
