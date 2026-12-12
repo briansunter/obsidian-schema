@@ -94,9 +94,11 @@ async function main(): Promise<number> {
 		const relative = path.relative(root, file).split(path.sep).join("/");
 		const note = parseNote(await readFile(file, "utf8"));
 		if (note.error) {
-			// Obsidian ignores unreadable frontmatter; report it and keep going.
+			// Like the plugin: a distinct result for the note, not a check of
+			// an empty object. Keep going with the other notes.
 			fileErrors.push({ filePath: relative, message: note.error });
 			console.error(`${relative}: ${note.error}`);
+			continue;
 		}
 		const allTags = [...obsidianFrontmatterTags(note.frontmatter), ...extractInlineTags(note.body)];
 		const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags, fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });

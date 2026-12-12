@@ -19,6 +19,9 @@ describe("CLI note parsing", () => {
 		const note = parseNote("---\nyes: yes\nflag: true\nexp: 1e3\nhex: 0x1F\noctal: 0o17\nleading: 017\nempty:\nlist:\n  - 1\n  - two\n---\n");
 		expect(note.frontmatter).toEqual({ yes: "yes", flag: true, exp: 1000, hex: 31, octal: 15, leading: 17, empty: null, list: [1, "two"] });
 	});
+	test("comment-only frontmatter is empty, not unreadable", () => {
+		expect(parseNote("---\n# just a comment\n\n---\nbody")).toEqual({ frontmatter: {}, body: "body" });
+	});
 	test("frontmatter must start the note with a bare fence line", () => {
 		expect(parseNote("text\n---\ntags: book\n---\n").frontmatter).toEqual({});
 		expect(parseNote("--- \ntags: book\n---\n").frontmatter).toEqual({});
@@ -26,14 +29,15 @@ describe("CLI note parsing", () => {
 		expect(parseNote("---\ntags: book\n---")).toEqual({ frontmatter: { tags: "book" }, body: "" });
 		expect(parseNote("---\n---\nbody")).toEqual({ frontmatter: {}, body: "body" });
 	});
-	test("ignores unreadable frontmatter instead of throwing, and says why", () => {
+	test("reports unreadable frontmatter instead of throwing, and says why", () => {
 		const list = parseNote("---\n- value\n---\nbody");
 		expect(list.frontmatter).toEqual({});
 		expect(list.body).toBe("body");
-		expect(list.error).toContain("YAML mapping");
+		expect(list.error).toContain("Frontmatter does not parse");
+		expect(list.error).toContain("not a mapping");
 		const duplicate = parseNote("---\na: 1\na: 2\n---\n");
 		expect(duplicate.frontmatter).toEqual({});
-		expect(duplicate.error).toContain("not valid YAML");
+		expect(duplicate.error).toContain("Frontmatter does not parse");
 		expect(duplicate.error).toContain("Map keys must be unique");
 	});
 	test("reads frontmatter tags like Obsidian's parseFrontMatterTags", () => {

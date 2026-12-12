@@ -1,5 +1,6 @@
 import { parse } from "yaml";
 import { decodeJsonPointer, type RichValidationIssue } from "../../src/validator";
+import { FRONTMATTER_ERROR, splitFrontmatter } from "../../src/frontmatter";
 
 export interface ParsedNote {
 	frontmatter: Record<string, unknown>;
@@ -9,30 +10,10 @@ export interface ParsedNote {
 }
 
 /**
- * Locate a frontmatter block the way Obsidian does: the note must open with a
- * bare `---` line, and the block ends at the next bare `---` line (or at the
- * end of the file). Returns null when the note has no frontmatter.
- */
-function splitFrontmatter(text: string): { yaml: string; body: string } | null {
-	const open = /^\uFEFF?---\r?\n/.exec(text);
-	if (!open) return null;
-	const start = open[0].length;
-	const close = /---(?:\r?\n|$)/g;
-	close.lastIndex = start;
-	let match: RegExpExecArray | null;
-	while ((match = close.exec(text)) !== null) {
-		if (text.charAt(match.index - 1) === "\n") {
-			return { yaml: text.slice(start, match.index), body: text.slice(match.index + match[0].length) };
-		}
-	}
-	return null;
-}
-
-/**
  * Parse a note's frontmatter with the same YAML settings Obsidian uses (YAML
  * 1.2 core schema): unquoted dates and times stay strings exactly as written.
- * Frontmatter that cannot be read is ignored, as Obsidian ignores it, and the
- * reason is returned in `error` so callers can warn.
+ * Frontmatter that cannot be read is returned as `error`; callers report the
+ * note instead of validating it, as the plugin does.
  */
 export function parseNote(text: string): ParsedNote {
 	const block = splitFrontmatter(text);
@@ -42,10 +23,10 @@ export function parseNote(text: string): ParsedNote {
 		data = parse(block.yaml);
 	} catch (error) {
 		const reason = error instanceof Error ? (error.message.split("\n")[0] ?? "").replace(/:\s*$/, "") : String(error);
-		return { frontmatter: {}, body: block.body, error: `Frontmatter is not valid YAML, so its properties were ignored: ${reason}` };
+		return { frontmatter: {}, body: block.body, error: `${FRONTMATTER_ERROR} ${reason}.` };
 	}
 	if (data != null && (typeof data !== "object" || Array.isArray(data))) {
-		return { frontmatter: {}, body: block.body, error: "Frontmatter must be a YAML mapping of property names to values, so it was ignored." };
+		return { frontmatter: {}, body: block.body, error: `${FRONTMATTER_ERROR} It is not a mapping of property names to values.` };
 	}
 	return { frontmatter: (data ?? {}) as Record<string, unknown>, body: block.body };
 }

@@ -1,4 +1,5 @@
 import {mock} from "bun:test";
+import {parse as parseYaml} from "yaml";
 
 class TFile {
 	constructor(
@@ -30,6 +31,6 @@ function getAllTags(cache: {
 	return out;
 }
 
-void mock.module("obsidian", () => ({TFile, TFolder, App, getAllTags}));
+void mock.module("obsidian", () => ({TFile, TFolder, App, getAllTags, parseYaml}));
 
 if (typeof window === "undefined") Object.defineProperty(globalThis, "window", { value: globalThis, configurable: true });

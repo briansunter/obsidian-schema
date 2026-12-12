@@ -1,4 +1,5 @@
-import { type App, getAllTags, TFile } from "obsidian";
+import { type App, type CachedMetadata, getAllTags, parseYaml, TFile } from "obsidian";
+import { FRONTMATTER_ERROR, splitFrontmatter } from "./frontmatter";
 import type {
 	ConfigIssue,
 	NoteFileMeta,
@@ -94,6 +95,12 @@ export class ValidationService {
 	 * individually tracked.
 	 */
 	private readonly folderGens = new Map<string, number>();
+	/**
+	 * Notes whose frontmatter block was read and found to hold no properties
+	 * (only blank lines or comments), keyed by path, valued by file stamp.
+	 */
+	private readonly emptyFrontmatter = new Map<string, string>();
+	private readonly confirmingFrontmatter = new Set<string>();
 
 	constructor(
 		private readonly app: App,
@@ -366,9 +373,57 @@ export class ValidationService {
 		await this.validateVault();
 	}
 
+	private static stampOf(file: TFile): string {
+		return `${file.stat?.mtime}:${file.stat?.size}`;
+	}
+
+	/**
+	 * Obsidian drops frontmatter whose YAML does not parse, but still records
+	 * a leading "yaml" section. A section with content and no frontmatter is
+	 * unreadable frontmatter, unless a read showed it holds only comments.
+	 */
+	private hasUnreadableFrontmatter(file: TFile, cache: CachedMetadata): boolean {
+		if (cache.frontmatter) return false;
+		const section = cache.sections?.[0];
+		if (section?.type !== "yaml" || section.position.start.line !== 0) return false;
+		if (section.position.end.line - section.position.start.line < 2) return false;
+		return this.emptyFrontmatter.get(file.path) !== ValidationService.stampOf(file);
+	}
+
+	/** Read flagged frontmatter once; revalidate if it only holds comments. */
+	private async confirmFrontmatter(file: TFile): Promise<void> {
+		if (this.confirmingFrontmatter.has(file.path)) return;
+		this.confirmingFrontmatter.add(file.path);
+		try {
+			const stamp = ValidationService.stampOf(file);
+			const block = splitFrontmatter(await this.app.vault.cachedRead(file));
+			if (this.disposed) return;
+			let empty = block === null;
+			if (block) {
+				try {
+					empty = parseYaml(block.yaml) == null;
+				} catch {
+					empty = false;
+				}
+			}
+			if (!empty) return;
+			this.emptyFrontmatter.set(file.path, stamp);
+			if (this.vaultLookup(file.path) === file && ValidationService.stampOf(file) === stamp) this.validateFile(file);
+		} catch (err) {
+			console.error("note-schema: could not read frontmatter", err);
+		} finally {
+			this.confirmingFrontmatter.delete(file.path);
+		}
+	}
+
 	private buildDataForFile(file: TFile) {
 		const cache = this.app.metadataCache.getFileCache(file);
 		if (isMetadataUnavailable(cache)) return { pending: true as const };
+		if (cache && this.hasUnreadableFrontmatter(file, cache)) {
+			void this.confirmFrontmatter(file);
+			// Recorded by the caller as this note's error result.
+			throw new Error(FRONTMATTER_ERROR);
+		}
 		const frontmatter = cache?.frontmatter ?? null;
 		const allTags = cache ? getAllTags(cache) : null;
 		const fileMeta: NoteFileMeta = {

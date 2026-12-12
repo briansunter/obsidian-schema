@@ -43,7 +43,7 @@ afterAll(async () => {
 });
 
 describe("note-schema-lint CLI", () => {
-	test("validates like Obsidian and keeps going past unreadable frontmatter", async () => {
+	test("reports unreadable frontmatter as its own result and keeps going", async () => {
 		const { stdout, stderr, code } = await run("--format", "json");
 		const result = JSON.parse(stdout) as {
 			summary: { filesScanned: number; notesMatched: number; fileErrors: number };
@@ -51,16 +51,15 @@ describe("note-schema-lint CLI", () => {
 			fileErrors: { filePath: string; message: string }[];
 		};
 		expect(result.summary.filesScanned).toBe(3);
-		expect(result.summary.notesMatched).toBe(3);
+		// broken.md is not validated as an empty object.
+		expect(result.summary.notesMatched).toBe(2);
 		expect(result.issues.map((issue) => [issue.filePath, issue.instancePath, issue.message])).toEqual([
-			["notes/broken.md", "note", 'must have required property "day"'],
-			["notes/broken.md", "note", 'must have required property "when"'],
 			["notes/local.md", "when", 'must match format "date-time"'],
 		]);
 		expect(result.fileErrors).toHaveLength(1);
 		expect(result.fileErrors[0]?.filePath).toBe("notes/broken.md");
 		expect(result.summary.fileErrors).toBe(1);
-		expect(stderr).toContain("notes/broken.md: Frontmatter is not valid YAML");
+		expect(stderr).toContain("notes/broken.md: Frontmatter does not parse as a YAML mapping");
 		expect(code).toBe(2);
 	});
 

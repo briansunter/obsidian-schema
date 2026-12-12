@@ -7391,6 +7391,11 @@ function collectFrontmatterTags(value) {
   }
   return [];
 }
+var injected = /* @__PURE__ */ new WeakMap();
+var FILE_ONLY = /* @__PURE__ */ new Set(["$file"]);
+function injectedKeys(data) {
+  return injected.get(data) ?? FILE_ONLY;
+}
 function buildNoteValidationData(args) {
   const { frontmatter, allTags, fileMeta } = args;
   const fmTags = collectFrontmatterTags(frontmatter?.tags);
@@ -7403,6 +7408,8 @@ function buildNoteValidationData(args) {
     tags: Array.from(tagSet),
     $file: fileMeta
   };
+  const hasTags = frontmatter != null && Object.prototype.hasOwnProperty.call(frontmatter, "tags");
+  injected.set(data, hasTags ? FILE_ONLY : /* @__PURE__ */ new Set(["$file", "tags"]));
   return data;
 }
 
@@ -8798,9 +8805,35 @@ function describeSchemaError(errors) {
   const message = chosen.error.replace(/^Instance\b/, "Value");
   return pointer ? `at "${pointer}": ${message}` : message;
 }
-function prepareSchema(schema, references = []) {
-  const shape = validate(schema, meta, "7", metaLookup);
+var schemaMaps = ["properties", "patternProperties", "definitions", "dependencies"];
+var schemaSingles = ["additionalItems", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "items"];
+var schemaLists = ["allOf", "anyOf", "oneOf", "items"];
+function guardIntegers(node) {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+  const out = { ...node };
+  if (out.type === "integer") out.type = ["integer"];
+  for (const key of schemaMaps) {
+    const map = out[key];
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      out[key] = Object.fromEntries(Object.entries(map).map(([name, sub]) => [name, guardIntegers(sub)]));
+    }
+  }
+  for (const key of schemaSingles) if (key in out) out[key] = guardIntegers(out[key]);
+  for (const key of schemaLists) {
+    const list = out[key];
+    if (Array.isArray(list)) out[key] = list.map(guardIntegers);
+  }
+  return out;
+}
+function exemptKeyOf(location2, exemptKeys) {
+  const key = decodeInstance(location2).split("/")[1]?.replace(/~1/g, "/").replace(/~0/g, "~");
+  return key !== void 0 && exemptKeys.has(key) ? key : void 0;
+}
+function prepareSchema(original, originalReferences = []) {
+  const shape = validate(original, meta, "7", metaLookup);
   if (!shape.valid) throw new Error(describeSchemaError(shape.errors));
+  const schema = guardIntegers(original);
+  const references = originalReferences.map((reference) => guardIntegers(reference));
   const lookup = /* @__PURE__ */ Object.create(null);
   for (const reference of references) dereference(reference, lookup);
   dereference(schema, lookup);
@@ -8810,10 +8843,24 @@ function prepareSchema(schema, references = []) {
     const ref = object.__absolute_ref__;
     if (ref && !(ref in lookup) && !(ref.replace(/#$/, "") in lookup)) throw new Error(`Unknown schema reference: ${object.$ref}`);
   }
-  const check = (data) => {
+  const check = (data, exemptKeys) => {
     const result = validate(data, schema, "7", lookup, false);
+    const exempted = /* @__PURE__ */ new Set();
+    if (exemptKeys?.size) {
+      for (const wrapper of result.errors) {
+        if (wrapper.keyword !== "additionalProperties" || wrapper.instanceLocation !== "#") continue;
+        const key = /^Property "(.*)" does not match additional properties schema\.$/.exec(wrapper.error)?.[1];
+        if (key === void 0 || !exemptKeys.has(key)) continue;
+        exempted.add(wrapper);
+        for (const unit of result.errors) {
+          const under = unit.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) || unit.keyword === "false" && unit.keywordLocation === unit.instanceLocation;
+          if (under && exemptKeyOf(unit.instanceLocation, exemptKeys) === key) exempted.add(unit);
+        }
+      }
+    }
     const errors = [];
     for (const issue of result.errors) {
+      if (exempted.has(issue)) continue;
       if (containers.has(issue.keyword)) continue;
       if (wrappers.has(issue.keyword) && result.errors.some((other) => explains(other, issue))) continue;
       const names = result.errors.find((other) => other.keyword === "propertyNames" && explains(issue, other));
@@ -8828,7 +8875,7 @@ function prepareSchema(schema, references = []) {
       errors.push(described);
     }
     check.errors = errors;
-    return result.valid;
+    return result.valid || exempted.size > 0 && errors.length === 0 && result.errors.every((unit) => exempted.has(unit) || containers.has(unit.keyword));
   };
   return check;
 }
@@ -9142,9 +9189,14 @@ function compositeMessage(error, branches) {
   if (branches.length === 0) return formatSchemaError(error);
   if (error.keyword === "oneOf" && error.params.passingSchemas !== 0) return formatSchemaError(error);
   const groups = groupBranches(error, branches);
-  const types = groups.map((group) => group.length === 1 && group[0]?.keyword === "type" && group[0].instancePath === error.instancePath && typeof group[0].params.type === "string" ? group[0].params.type : void 0);
+  const types = groups.map((group) => {
+    const branch = group[0];
+    if (group.length !== 1 || branch?.keyword !== "type" || branch.instancePath !== error.instancePath) return void 0;
+    const type = branch.params.type;
+    return typeof type === "string" ? [type] : Array.isArray(type) && type.every((t) => typeof t === "string") ? type : void 0;
+  });
   if (types.length > 1 && types.every((type) => type !== void 0)) {
-    return `must be ${formatTypeParam([...new Set(types)])}`;
+    return `must be ${formatTypeParam([...new Set(types.flat())])}`;
   }
   const names = [];
   for (const group of groups) {
@@ -9221,9 +9273,9 @@ function assertSyncValidator(fn, where) {
     );
   }
 }
-function callSyncValidator(fn, data, where) {
+function callSyncValidator(fn, data, where, exemptKeys) {
   assertSyncValidator(fn, where);
-  const result = fn(data);
+  const result = fn(data, exemptKeys);
   if (isThenable(result)) {
     throw new Error(
       `Async validator result (${where}) is not supported: validator returned a Promise.`
@@ -9235,13 +9287,15 @@ function evaluateNote(args) {
   const { data, rules, filePath } = args;
   const issues = [];
   const matchedRuleIds = [];
+  const exempt = injectedKeys(data);
   for (const compiled of rules) {
     if (compiled.rule.enabled === false) continue;
     if (compiled.selector) {
       const matches = callSyncValidator(
         compiled.selector,
         data,
-        `selector for rule "${compiled.rule.id}"`
+        `selector for rule "${compiled.rule.id}"`,
+        exempt
       );
       if (!matches) continue;
     }
@@ -9249,7 +9303,8 @@ function evaluateNote(args) {
     const ok = callSyncValidator(
       compiled.schema,
       data,
-      `schema for rule "${compiled.rule.id}"`
+      `schema for rule "${compiled.rule.id}"`,
+      exempt
     );
     if (ok) continue;
     const errors = compiled.schema.errors ?? [];
@@ -9282,6 +9337,9 @@ function evaluateNote(args) {
 
 // scripts/vault-linter/cli-lib.ts
 var import_yaml = __toESM(require_dist(), 1);
+
+// src/frontmatter.ts
+var FRONTMATTER_ERROR = "Frontmatter does not parse as a YAML mapping, so this note's properties were not checked.";
 function splitFrontmatter(text) {
   const open = /^\uFEFF?---\r?\n/.exec(text);
   if (!open) return null;
@@ -9296,6 +9354,8 @@ function splitFrontmatter(text) {
   }
   return null;
 }
+
+// scripts/vault-linter/cli-lib.ts
 function parseNote(text) {
   const block = splitFrontmatter(text);
   if (!block) return { frontmatter: {}, body: text };
@@ -9304,10 +9364,10 @@ function parseNote(text) {
     data = (0, import_yaml.parse)(block.yaml);
   } catch (error) {
     const reason = error instanceof Error ? (error.message.split("\n")[0] ?? "").replace(/:\s*$/, "") : String(error);
-    return { frontmatter: {}, body: block.body, error: `Frontmatter is not valid YAML, so its properties were ignored: ${reason}` };
+    return { frontmatter: {}, body: block.body, error: `${FRONTMATTER_ERROR} ${reason}.` };
   }
   if (data != null && (typeof data !== "object" || Array.isArray(data))) {
-    return { frontmatter: {}, body: block.body, error: "Frontmatter must be a YAML mapping of property names to values, so it was ignored." };
+    return { frontmatter: {}, body: block.body, error: `${FRONTMATTER_ERROR} It is not a mapping of property names to values.` };
   }
   return { frontmatter: data ?? {}, body: block.body };
 }
@@ -9436,6 +9496,7 @@ async function main() {
     if (note.error) {
       fileErrors.push({ filePath: relative, message: note.error });
       console.error(`${relative}: ${note.error}`);
+      continue;
     }
     const allTags = [...obsidianFrontmatterTags(note.frontmatter), ...extractInlineTags(note.body)];
     const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags, fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
