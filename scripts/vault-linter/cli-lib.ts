@@ -51,13 +51,15 @@ export function parseNote(text: string): ParsedNote {
 }
 
 /**
- * Tags Obsidian reads from a differently cased `tags` key (`Tags:`, `TAGS:`).
- * Obsidian matches the key case-insensitively; the lowercase `tags` key is
- * already handled by buildNoteValidationData.
+ * Frontmatter tags as Obsidian's parseFrontMatterTags reads them: the first
+ * key matching /^tags$/i, a string taken whole or a list of strings, trimmed,
+ * dropping entries that contain a space. getAllTags includes these in the
+ * plugin, so the CLI adds them too; buildNoteValidationData separately splits
+ * a lowercase `tags` string on spaces and commas.
  */
-export function frontmatterTagAliases(frontmatter: Record<string, unknown>): string[] {
+export function obsidianFrontmatterTags(frontmatter: Record<string, unknown>): string[] {
 	const key = Object.keys(frontmatter).find((name) => /^tags$/i.test(name));
-	if (key === undefined || key === "tags") return [];
+	if (key === undefined) return [];
 	const value = frontmatter[key];
 	const items = typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 	return items.map((item) => item.trim()).filter((item) => item.length > 0 && !item.includes(" "));
@@ -81,8 +83,17 @@ export function extractInlineTags(body: string): string[] {
 			lines.push("");
 		} else lines.push(line);
 	}
-	// Backtick runs only delimit a span when a matching-length run follows.
-	const text = lines.join("\n").replace(/(`+)([\s\S]*?)\1(?!`)/g, " ");
+	// Backtick runs only delimit a span when a matching-length run follows
+	// within the same paragraph.
+	const text = lines.join("\n")
+		.replace(/(`+)((?:(?!\n[ \t]*\n)[\s\S])*?)\1(?!`)/g, " ")
+		// Obsidian tokenizes these before tags, so a # inside is not a tag.
+		.replace(/%%[\s\S]*?%%/g, " ")
+		.replace(/\$\$[\s\S]*?\$\$/g, " ")
+		.replace(/\$(?=[^\s$])[^$\n]*?[^\s$\\]\$|\$[^\s$]\$/g, " ")
+		.replace(/!?\[\[[^\]\n]*\]\]/g, " ")
+		.replace(/\]\([^)\n]*\)/g, "] ")
+		.replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, " ");
 	const tags: string[] = [];
 	for (const match of text.matchAll(TAG_PATTERN)) {
 		const tag = match[2]!;

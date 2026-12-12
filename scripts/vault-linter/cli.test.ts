@@ -64,9 +64,35 @@ describe("note-schema-lint CLI", () => {
 		expect(code).toBe(2);
 	});
 
-	test("exits 1 for issues when every note could be read", async () => {
+	test("exits 1 for issues when every note could be read, naming the property", async () => {
 		const { code, stdout } = await run("notes/local.md", "notes/zoned.md");
 		expect(stdout).toContain("total issues: 1");
+		expect(stdout).toContain('notes/local.md — when: must match format "date-time"');
 		expect(code).toBe(1);
+	});
+
+	test("runs the valid rules when another rule is broken, skipping a Markdown schema file", async () => {
+		const other = await mkdtemp(path.join(tmpdir(), "note-schema-cli-"));
+		try {
+			const rules = {
+				version: 1,
+				rules: [
+					{ id: "broken", name: "Broken", schema: { type: "str" } },
+					{ id: "titled", name: "Titled", schema: { required: ["title"] } },
+				],
+			};
+			// A schema file stored as Markdown must not be linted as a note.
+			await writeFile(path.join(other, "rules.md"), JSON.stringify(rules));
+			await writeFile(path.join(other, "a.md"), "no frontmatter\n");
+			const proc = Bun.spawn(["bun", CLI, "--vault", other, "--schema", path.join(other, "rules.md"), "--format", "json"], { stdout: "pipe", stderr: "pipe" });
+			const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+			const result = JSON.parse(stdout) as { summary: { filesScanned: number }; issues: { filePath: string; ruleId: string }[] };
+			expect(result.summary.filesScanned).toBe(1);
+			expect(result.issues.map((issue) => [issue.filePath, issue.ruleId])).toEqual([["a.md", "titled"]]);
+			expect(stderr).toContain('rules.broken.schema: Rule "broken" schema failed to compile: at "/type"');
+			expect(code).toBe(2);
+		} finally {
+			await rm(other, { recursive: true, force: true });
+		}
 	});
 });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { buildNoteValidationData } from "../../src/note-data";
 import { compileConfigFromText } from "../../src/schema-config";
 import { evaluateNote, type RichValidationIssue } from "../../src/validator";
-import { extractInlineTags, frontmatterTagAliases, matchesField, parseNote } from "./cli-lib";
+import { extractInlineTags, matchesField, obsidianFrontmatterTags, parseNote } from "./cli-lib";
 
 interface Options {
 	vault: string;
@@ -78,13 +78,14 @@ async function main(): Promise<number> {
 	if (!(await stat(root)).isDirectory()) throw new Error("Vault must be a directory");
 	const configPath = options.schema ? path.resolve(options.schema) : path.join(root, "note-schema.json");
 	const config = compileConfigFromText(await readFile(configPath, "utf8"));
-	if (config.configIssues.length) {
-		for (const issue of config.configIssues) console.error(`${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
-		return 2;
-	}
+	// Like the plugin, report broken rules and still run the valid ones.
+	for (const issue of config.configIssues) console.error(`${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
+	if (!config.compiledRules.length) return 2;
 	if (options.rule && !config.compiledRules.some((item) => item.rule.id === options.rule)) throw new Error(`Unknown rule: ${options.rule}`);
 	const rules = config.compiledRules.filter((item) => item.rule.enabled !== false && (!options.rule || item.rule.id === options.rule));
-	const files = await collectFiles(root, options.files);
+	// The schema file itself is never a note to validate, as in the plugin.
+	const schemaFile = await realpath(configPath);
+	const files = (await collectFiles(root, options.files)).filter((file) => file !== schemaFile);
 	let notesMatched = 0;
 	let rulesApplied = 0;
 	const issues: RichValidationIssue[] = [];
@@ -97,7 +98,7 @@ async function main(): Promise<number> {
 			fileErrors.push({ filePath: relative, message: note.error });
 			console.error(`${relative}: ${note.error}`);
 		}
-		const allTags = [...frontmatterTagAliases(note.frontmatter), ...extractInlineTags(note.body)];
+		const allTags = [...obsidianFrontmatterTags(note.frontmatter), ...extractInlineTags(note.body)];
 		const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags, fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
 		const result = evaluateNote({ data, rules, filePath: relative });
 		if (result.matchedRuleIds.length) notesMatched++;
@@ -121,12 +122,12 @@ async function main(): Promise<number> {
 			const selected = issues.filter((issue) => issue.ruleId === rule.rule.id);
 			if (!selected.length) continue;
 			console.log(`\n${rule.rule.id} — ${rule.rule.name} (${selected.length})`);
-			for (const issue of selected) console.log(`  ${issue.filePath} — ${issue.message}`);
+			for (const issue of selected) console.log(`  ${issue.filePath} — ${issue.instancePath === "note" ? "" : `${issue.instancePath}: `}${issue.message}`);
 		}
 		console.log(`\nTotals by rule: ${rules.filter((rule) => byRule[rule.rule.id]).map((rule) => `${rule.rule.id}: ${byRule[rule.rule.id]}`).join(", ") || "none"}`);
 		if (fileErrors.length) console.log(`Notes with unreadable frontmatter: ${fileErrors.length} (details on stderr)`);
 	}
-	if (fileErrors.length) return 2;
+	if (fileErrors.length || config.configIssues.length) return 2;
 	return issues.length ? 1 : 0;
 }
 

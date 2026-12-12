@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { extractInlineTags, frontmatterTagAliases, matchesField, parseNote } from "./cli-lib";
+import { extractInlineTags, matchesField, obsidianFrontmatterTags, parseNote } from "./cli-lib";
 import type { RichValidationIssue } from "../../src/validator";
 
 describe("CLI note parsing", () => {
@@ -36,10 +36,20 @@ describe("CLI note parsing", () => {
 		expect(duplicate.error).toContain("not valid YAML");
 		expect(duplicate.error).toContain("Map keys must be unique");
 	});
-	test("reads differently cased tags keys like Obsidian", () => {
-		expect(frontmatterTagAliases({ Tags: ["a", "b c", " d ", 3] })).toEqual(["a", "d"]);
-		expect(frontmatterTagAliases({ TAGS: "x" })).toEqual(["x"]);
-		expect(frontmatterTagAliases({ tags: ["handled elsewhere"] })).toEqual([]);
+	test("reads frontmatter tags like Obsidian's parseFrontMatterTags", () => {
+		expect(obsidianFrontmatterTags({ Tags: ["a", "b c", " d ", 3] })).toEqual(["a", "d"]);
+		expect(obsidianFrontmatterTags({ TAGS: "x" })).toEqual(["x"]);
+		// A string is taken whole (the plugin's getAllTags yields "a,b" too).
+		expect(obsidianFrontmatterTags({ tags: "a,b" })).toEqual(["a,b"]);
+		expect(obsidianFrontmatterTags({ tags: "a, b" })).toEqual([]);
+		expect(obsidianFrontmatterTags({ title: "x" })).toEqual([]);
+	});
+	test("ignores # inside links, comments, math and URLs, as Obsidian does", () => {
+		const body = "[[#Heading]] [[Note (1)#Sec]] ![[img#x]] [jump](#section) https://example.com/?a=#frag www.x.io/#w %% #secret %% $$x + #m$$ $a#b$ costs $5 and $6 #real";
+		expect(extractInlineTags(body)).toEqual(["real"]);
+	});
+	test("an unclosed backtick does not hide tags in later paragraphs", () => {
+		expect(extractInlineTags("a `stray\n\n#one\n\nlater ` tick #two")).toEqual(["one", "two"]);
 	});
 	test("extracts tags in any script", () => {
 		expect(extractInlineTags("#café #日本語 #📚 x#no é#no (#paren) #a/b-c_d #tag, #tag2.")).toEqual(["café", "日本語", "📚", "paren", "a/b-c_d", "tag", "tag2"]);

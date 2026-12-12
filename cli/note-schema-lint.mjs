@@ -8696,14 +8696,33 @@ function lastSegment(location2) {
   const pointer = decodeInstance(location2);
   return pointer.slice(pointer.lastIndexOf("/") + 1).replace(/~1/g, "/").replace(/~0/g, "~");
 }
-function nestedUnder(child, parent) {
-  if (child === parent) return false;
-  if (child.keywordLocation.startsWith(`${parent.keywordLocation}/`)) return true;
-  if (parent.keyword === "if" && parent.keywordLocation.endsWith("/if")) {
-    const base = parent.keywordLocation.slice(0, -"/if".length);
-    if (child.keywordLocation.startsWith(`${base}/then/`) || child.keywordLocation.startsWith(`${base}/else/`)) return true;
+function instanceWithin(child, parent) {
+  return child.instanceLocation === parent.instanceLocation || child.instanceLocation.startsWith(`${parent.instanceLocation}/`);
+}
+function parentInstance(location2) {
+  return location2.slice(0, location2.lastIndexOf("/"));
+}
+function explains(child, wrapper) {
+  if (child === wrapper || !instanceWithin(child, wrapper)) return false;
+  switch (wrapper.keyword) {
+    case "if": {
+      if (!wrapper.keywordLocation.endsWith("/if")) return false;
+      const base = wrapper.keywordLocation.slice(0, -"/if".length);
+      return child.keywordLocation.startsWith(`${base}/then/`) || child.keywordLocation.startsWith(`${base}/else/`);
+    }
+    case "dependencies": {
+      const key = /^Instance has "(.*)" but does not match dependant schema\.$/.exec(wrapper.error)?.[1];
+      if (key === void 0) return false;
+      const escaped = encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1"));
+      return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/${escaped}/`);
+    }
+    case "propertyNames":
+      return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) && parentInstance(child.instanceLocation) === wrapper.instanceLocation;
+    case "additionalItems":
+      return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/`) || child.keyword === "false" && child.instanceLocation !== wrapper.instanceLocation;
+    default:
+      return false;
   }
-  return child.keyword === "false" && child.instanceLocation.startsWith(`${parent.instanceLocation}/`);
 }
 function constraintAt(schema, pointer, lookup) {
   let node = schema;
@@ -8766,9 +8785,21 @@ function describeIssue(issue, value) {
   }
   return { keyword: issue.keyword, instancePath: decodeInstance(issue.instanceLocation), schemaPath: issue.keywordLocation, params, message };
 }
+var metaContainers = /* @__PURE__ */ new Set([...containers, "additionalProperties", "anyOf", "oneOf", "dependencies"]);
+function describeSchemaError(errors) {
+  const depth = (unit) => unit.instanceLocation.split("/").length;
+  const leaves = errors.filter((unit) => !metaContainers.has(unit.keyword));
+  const pool = leaves.length ? leaves : errors;
+  const deepest = Math.max(...pool.map(depth));
+  const chosen = pool.find((unit) => depth(unit) === deepest);
+  if (!chosen) return "Invalid Draft 7 schema";
+  const pointer = decodeInstance(chosen.instanceLocation);
+  const message = chosen.error.replace(/^Instance\b/, "Value");
+  return pointer ? `at "${pointer}": ${message}` : message;
+}
 function prepareSchema(schema, references = []) {
   const shape = validate(schema, meta, "7", metaLookup);
-  if (!shape.valid) throw new Error(shape.errors[shape.errors.length - 1]?.error ?? "Invalid Draft 7 schema");
+  if (!shape.valid) throw new Error(describeSchemaError(shape.errors));
   const lookup = /* @__PURE__ */ Object.create(null);
   for (const reference of references) dereference(reference, lookup);
   dereference(schema, lookup);
@@ -8783,8 +8814,8 @@ function prepareSchema(schema, references = []) {
     const errors = [];
     for (const issue of result.errors) {
       if (containers.has(issue.keyword)) continue;
-      if (wrappers.has(issue.keyword) && result.errors.some((other) => nestedUnder(other, issue))) continue;
-      const names = result.errors.find((other) => other.keyword === "propertyNames" && nestedUnder(issue, other));
+      if (wrappers.has(issue.keyword) && result.errors.some((other) => explains(other, issue))) continue;
+      const names = result.errors.find((other) => other.keyword === "propertyNames" && explains(issue, other));
       const value = constraintAt(schema, issue.keywordLocation, lookup);
       if (issue.keyword === "additionalProperties" && value !== false) continue;
       if (issue.keyword === "false" && errors.some((e) => e.keyword === "additionalProperties" && e.instancePath + "/" + String(e.params.additionalProperty).replace(/~/g, "~0").replace(/\//g, "~1") === decodeInstance(issue.instanceLocation))) continue;
@@ -9059,7 +9090,7 @@ function formatKeyword(error) {
     case "false":
       return `is not allowed`;
     case "if":
-      return `must match the "${String(params.branch ?? "then")}" schema`;
+      return `must match the "${params.branch === "else" ? "else" : "then"}" schema`;
     case "dependencies":
       return typeof params.property === "string" && typeof params.missingProperty === "string" ? `must have property "${params.missingProperty}" when "${params.property}" is present` : `must satisfy the dependencies schema`;
     case "propertyNames":
@@ -9095,12 +9126,28 @@ function isBranchError(error, composite) {
   const parent = composite.instancePath;
   return error.schemaPath.startsWith(`${composite.schemaPath}/`) && (error.instancePath === parent || error.instancePath.startsWith(`${parent}/`));
 }
+function groupBranches(composite, branches) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const branch of branches) {
+    const index = branch.schemaPath.slice(composite.schemaPath.length + 1).split("/")[0] ?? "";
+    const group = groups.get(index) ?? [];
+    group.push(branch);
+    groups.set(index, group);
+  }
+  return [...groups.values()];
+}
 function compositeMessage(error, branches) {
   if (branches.length === 0) return formatSchemaError(error);
+  const groups = groupBranches(error, branches);
+  const types = groups.map((group) => group.length === 1 && group[0]?.keyword === "type" && group[0].instancePath === error.instancePath && typeof group[0].params.type === "string" ? group[0].params.type : void 0);
+  if (types.length > 1 && types.every((type) => type !== void 0)) {
+    return `must be ${formatTypeParam([...new Set(types)])}`;
+  }
   const names = [];
-  for (const branch of branches) {
-    const name = branch.params.missingProperty;
-    if (branch.keyword !== "required" || typeof name !== "string" || names.includes(name)) {
+  for (const group of groups) {
+    const branch = group[0];
+    const name = branch?.params.missingProperty;
+    if (group.length !== 1 || branch?.keyword !== "required" || branch.instancePath !== error.instancePath || typeof name !== "string" || names.includes(name)) {
       return formatSchemaError(error);
     }
     names.push(name);
@@ -9123,6 +9170,16 @@ function formatTypeParam(type) {
   const head = parts.slice(0, -1).join(", ");
   const tail = parts[parts.length - 1];
   return `${head}, or ${tail}`;
+}
+function explainingBranch(composite, branches) {
+  if (composite.keyword !== "anyOf") return void 0;
+  const typeOnly = (group) => group.every((e) => e.keyword === "type" && e.instancePath === composite.instancePath);
+  const groups = groupBranches(composite, branches);
+  const informative = groups.filter((group) => !typeOnly(group));
+  if (groups.length < 2 || informative.length !== 1) return void 0;
+  const chosen = informative[0];
+  if (chosen.some(isComposite)) return void 0;
+  return chosen;
 }
 function decodeJsonPointer(pointer) {
   if (!pointer) return [];
@@ -9194,20 +9251,27 @@ function evaluateNote(args) {
     if (ok) continue;
     const errors = compiled.schema.errors ?? [];
     const composites = errors.filter(isComposite);
+    const push = (err, message) => issues.push({
+      filePath,
+      ruleId: compiled.rule.id,
+      ruleName: compiled.rule.name,
+      instancePath: formatInstancePath(err.instancePath ?? ""),
+      message,
+      keyword: err.keyword,
+      jsonPointer: err.instancePath ?? "",
+      schemaPath: err.schemaPath,
+      params: { ...err.params ?? {} }
+    });
     for (const err of errors) {
       if (composites.some((composite) => isBranchError(err, composite))) continue;
-      const branches = isComposite(err) ? errors.filter((candidate) => isBranchError(candidate, err)) : [];
-      issues.push({
-        filePath,
-        ruleId: compiled.rule.id,
-        ruleName: compiled.rule.name,
-        instancePath: formatInstancePath(err.instancePath ?? ""),
-        message: isComposite(err) ? compositeMessage(err, branches) : formatSchemaError(err),
-        keyword: err.keyword,
-        jsonPointer: err.instancePath ?? "",
-        schemaPath: err.schemaPath,
-        params: { ...err.params ?? {} }
-      });
+      if (!isComposite(err)) {
+        push(err, formatSchemaError(err));
+        continue;
+      }
+      const branches = errors.filter((candidate) => isBranchError(candidate, err));
+      const explaining = explainingBranch(err, branches);
+      if (explaining) for (const branchError of explaining) push(branchError, formatSchemaError(branchError));
+      else push(err, compositeMessage(err, branches));
     }
   }
   return { matchedRuleIds, issues };
@@ -9244,9 +9308,9 @@ function parseNote(text) {
   }
   return { frontmatter: data ?? {}, body: block.body };
 }
-function frontmatterTagAliases(frontmatter) {
+function obsidianFrontmatterTags(frontmatter) {
   const key = Object.keys(frontmatter).find((name) => /^tags$/i.test(name));
-  if (key === void 0 || key === "tags") return [];
+  if (key === void 0) return [];
   const value = frontmatter[key];
   const items = typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
   return items.map((item) => item.trim()).filter((item) => item.length > 0 && !item.includes(" "));
@@ -9265,7 +9329,7 @@ function extractInlineTags(body) {
       lines.push("");
     } else lines.push(line);
   }
-  const text = lines.join("\n").replace(/(`+)([\s\S]*?)\1(?!`)/g, " ");
+  const text = lines.join("\n").replace(/(`+)((?:(?!\n[ \t]*\n)[\s\S])*?)\1(?!`)/g, " ").replace(/%%[\s\S]*?%%/g, " ").replace(/\$\$[\s\S]*?\$\$/g, " ").replace(/\$(?=[^\s$])[^$\n]*?[^\s$\\]\$|\$[^\s$]\$/g, " ").replace(/!?\[\[[^\]\n]*\]\]/g, " ").replace(/\]\([^)\n]*\)/g, "] ").replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, " ");
   const tags = [];
   for (const match of text.matchAll(TAG_PATTERN)) {
     const tag = match[2];
@@ -9353,13 +9417,12 @@ async function main() {
   if (!(await stat(root)).isDirectory()) throw new Error("Vault must be a directory");
   const configPath = options.schema ? path.resolve(options.schema) : path.join(root, "note-schema.json");
   const config = compileConfigFromText(await readFile(configPath, "utf8"));
-  if (config.configIssues.length) {
-    for (const issue of config.configIssues) console.error(`${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
-    return 2;
-  }
+  for (const issue of config.configIssues) console.error(`${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
+  if (!config.compiledRules.length) return 2;
   if (options.rule && !config.compiledRules.some((item) => item.rule.id === options.rule)) throw new Error(`Unknown rule: ${options.rule}`);
   const rules = config.compiledRules.filter((item) => item.rule.enabled !== false && (!options.rule || item.rule.id === options.rule));
-  const files = await collectFiles(root, options.files);
+  const schemaFile = await realpath(configPath);
+  const files = (await collectFiles(root, options.files)).filter((file) => file !== schemaFile);
   let notesMatched = 0;
   let rulesApplied = 0;
   const issues = [];
@@ -9371,7 +9434,7 @@ async function main() {
       fileErrors.push({ filePath: relative, message: note.error });
       console.error(`${relative}: ${note.error}`);
     }
-    const allTags = [...frontmatterTagAliases(note.frontmatter), ...extractInlineTags(note.body)];
+    const allTags = [...obsidianFrontmatterTags(note.frontmatter), ...extractInlineTags(note.body)];
     const data = buildNoteValidationData({ frontmatter: note.frontmatter, allTags, fileMeta: { path: relative, basename: path.basename(relative, path.extname(relative)), extension: "md" } });
     const result = evaluateNote({ data, rules, filePath: relative });
     if (result.matchedRuleIds.length) notesMatched++;
@@ -9396,13 +9459,13 @@ async function main() {
       if (!selected.length) continue;
       console.log(`
 ${rule.rule.id} \u2014 ${rule.rule.name} (${selected.length})`);
-      for (const issue of selected) console.log(`  ${issue.filePath} \u2014 ${issue.message}`);
+      for (const issue of selected) console.log(`  ${issue.filePath} \u2014 ${issue.instancePath === "note" ? "" : `${issue.instancePath}: `}${issue.message}`);
     }
     console.log(`
 Totals by rule: ${rules.filter((rule) => byRule[rule.rule.id]).map((rule) => `${rule.rule.id}: ${byRule[rule.rule.id]}`).join(", ") || "none"}`);
     if (fileErrors.length) console.log(`Notes with unreadable frontmatter: ${fileErrors.length} (details on stderr)`);
   }
-  if (fileErrors.length) return 2;
+  if (fileErrors.length || config.configIssues.length) return 2;
   return issues.length ? 1 : 0;
 }
 main().then((code) => {
