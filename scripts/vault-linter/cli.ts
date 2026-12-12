@@ -80,7 +80,7 @@ async function main(): Promise<number> {
 	const config = compileConfigFromText(await readFile(configPath, "utf8"));
 	// Like the plugin, report broken rules and still run the valid ones.
 	for (const issue of config.configIssues) console.error(`${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
-	if (!config.compiledRules.length) return 2;
+	if (config.configIssues.length && !config.compiledRules.length) return 2;
 	if (options.rule && !config.compiledRules.some((item) => item.rule.id === options.rule)) throw new Error(`Unknown rule: ${options.rule}`);
 	const rules = config.compiledRules.filter((item) => item.rule.enabled !== false && (!options.rule || item.rule.id === options.rule));
 	// The schema file itself is never a note to validate, as in the plugin.

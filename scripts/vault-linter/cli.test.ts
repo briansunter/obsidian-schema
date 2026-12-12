@@ -71,6 +71,20 @@ describe("note-schema-lint CLI", () => {
 		expect(code).toBe(1);
 	});
 
+	test("a config with no rules is a clean run, not an error", async () => {
+		const other = await mkdtemp(path.join(tmpdir(), "note-schema-cli-"));
+		try {
+			await writeFile(path.join(other, "note-schema.json"), JSON.stringify({ version: 1, rules: [] }));
+			await writeFile(path.join(other, "a.md"), "text\n");
+			const proc = Bun.spawn(["bun", CLI, "--vault", other, "--format", "json"], { stdout: "pipe", stderr: "pipe" });
+			const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+			expect(JSON.parse(stdout)).toMatchObject({ summary: { filesScanned: 1, totalIssues: 0 }, issues: [] });
+			expect(code).toBe(0);
+		} finally {
+			await rm(other, { recursive: true, force: true });
+		}
+	});
+
 	test("runs the valid rules when another rule is broken, skipping a Markdown schema file", async () => {
 		const other = await mkdtemp(path.join(tmpdir(), "note-schema-cli-"));
 		try {

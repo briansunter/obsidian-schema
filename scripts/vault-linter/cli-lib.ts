@@ -92,8 +92,9 @@ export function extractInlineTags(body: string): string[] {
 		.replace(/\$\$[\s\S]*?\$\$/g, " ")
 		.replace(/\$(?=[^\s$])[^$\n]*?[^\s$\\]\$|\$[^\s$]\$/g, " ")
 		.replace(/!?\[\[[^\]\n]*\]\]/g, " ")
-		.replace(/\]\([^)\n]*\)/g, "] ")
-		.replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, " ");
+		// URLs first: their own parentheses would end a link target early.
+		.replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, " ")
+		.replace(/\]\([^)\n]*\)/g, "] ");
 	const tags: string[] = [];
 	for (const match of text.matchAll(TAG_PATTERN)) {
 		const tag = match[2]!;

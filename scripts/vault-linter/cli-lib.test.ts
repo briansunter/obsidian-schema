@@ -47,6 +47,7 @@ describe("CLI note parsing", () => {
 	test("ignores # inside links, comments, math and URLs, as Obsidian does", () => {
 		const body = "[[#Heading]] [[Note (1)#Sec]] ![[img#x]] [jump](#section) https://example.com/?a=#frag www.x.io/#w %% #secret %% $$x + #m$$ $a#b$ costs $5 and $6 #real";
 		expect(extractInlineTags(body)).toEqual(["real"]);
+		expect(extractInlineTags("[C](https://en.wikipedia.org/wiki/C_(programming_language)#History) #ok")).toEqual(["ok"]);
 	});
 	test("an unclosed backtick does not hide tags in later paragraphs", () => {
 		expect(extractInlineTags("a `stray\n\n#one\n\nlater ` tick #two")).toEqual(["one", "two"]);

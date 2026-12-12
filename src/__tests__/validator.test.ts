@@ -951,6 +951,32 @@ describe("validateNote — Draft 7 keyword messages", () => {
 		expect(issuesFor(schema, { year: null })).toEqual([]);
 	});
 
+	test("an anyOf branch that also rejects the type is not singled out", () => {
+		const schema = { properties: { v: { anyOf: [{ type: "null" }, { type: "string", enum: ["a", "b"] }] } } };
+		expect(issuesFor(schema, { v: 123 })).toEqual([["v", "must match a schema in anyOf"]]);
+		expect(issuesFor(schema, { v: "c" })).toEqual([["v", "must be one of: a, b"]]);
+	});
+
+	test("a oneOf that matched several branches keeps the oneOf message", () => {
+		const schema = { properties: { v: { oneOf: [{ type: "number" }, { minimum: 0 }, { type: "string" }, { type: "boolean" }] } } };
+		expect(issuesFor(schema, { v: 5 })).toEqual([["v", "must match exactly one schema in oneOf"]]);
+		expect(issuesFor({ properties: { v: { oneOf: [{ type: "string" }, { type: "boolean" }] } } }, { v: 5 })).toEqual([["v", "must be string or boolean"]]);
+	});
+
+	test("propertyNames with anyOf keeps each key's errors separate", () => {
+		const schema = { properties: { m: { propertyNames: { anyOf: [{ pattern: "^a" }, { pattern: "^b" }] } } } };
+		expect(issuesFor(schema, { m: { x: 1, y: 2 } })).toEqual([
+			["m", 'property name "x" must match a schema in anyOf'],
+			["m", 'property name "y" must match a schema in anyOf'],
+		]);
+	});
+
+	test("dependency keys with # still explain their wrapper", () => {
+		expect(issuesFor({ dependencies: { "a#b": { required: ["c"] } } }, { "a#b": 1 })).toEqual([
+			["note", 'must have required property "c"'],
+		]);
+	});
+
 	test("unquoted YAML dates arrive as strings, so string formats apply", () => {
 		const schema = { properties: { date: { type: "string", format: "date" } } };
 		expect(issuesFor(schema, { date: "2024-05-01" })).toEqual([]);

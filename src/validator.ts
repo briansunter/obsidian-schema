@@ -91,6 +91,8 @@ function isComposite(error: ErrorObject): boolean {
 /** Ajv's composite schemaPath already includes the anyOf/oneOf keyword. */
 function isBranchError(error: ErrorObject, composite: ErrorObject): boolean {
 	const parent = composite.instancePath;
+	// propertyNames issues share their object's path; keep each key separate.
+	if (error.params.propertyName !== composite.params.propertyName) return false;
 	return error.schemaPath.startsWith(`${composite.schemaPath}/`) &&
 		(error.instancePath === parent || error.instancePath.startsWith(`${parent}/`));
 }
@@ -109,6 +111,9 @@ function groupBranches(composite: ErrorObject, branches: ErrorObject[]): ErrorOb
 
 function compositeMessage(error: ErrorObject, branches: ErrorObject[]): string {
 	if (branches.length === 0) return formatSchemaError(error);
+	// A oneOf that matched several branches reports only the others; their
+	// errors say nothing about what is wrong.
+	if (error.keyword === "oneOf" && error.params.passingSchemas !== 0) return formatSchemaError(error);
 	const groups = groupBranches(error, branches);
 	// Every branch rejected only the value's type: list the accepted types.
 	const types = groups.map((group) => group.length === 1 && group[0]?.keyword === "type" &&
@@ -165,7 +170,8 @@ function explainingBranch(composite: ErrorObject, branches: ErrorObject[]): Erro
 	const informative = groups.filter((group) => !typeOnly(group));
 	if (groups.length < 2 || informative.length !== 1) return undefined;
 	const chosen = informative[0]!;
-	if (chosen.some(isComposite)) return undefined;
+	// A branch that also rejects the type is no better a fit than the others.
+	if (chosen.some((e) => isComposite(e) || (e.keyword === "type" && e.instancePath === composite.instancePath))) return undefined;
 	return chosen;
 }
 

@@ -57,7 +57,8 @@ function explains(child: OutputUnit, wrapper: OutputUnit): boolean {
 			// message is the explanation. Match the dependency's key.
 			const key = /^Instance has "(.*)" but does not match dependant schema\.$/.exec(wrapper.error)?.[1];
 			if (key === undefined) return false;
-			const escaped = encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1"));
+			// Same encoding the evaluator uses for keyword locations.
+			const escaped = encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1")).replace(/#/g, "%23");
 			return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/${escaped}/`);
 		}
 		case "propertyNames":
@@ -111,7 +112,10 @@ function describeIssue(issue: OutputUnit, value: unknown): SchemaIssue {
 			params.branch = message.includes('"else"') ? "else" : "then";
 			break;
 		case "anyOf": message = "must match a schema in anyOf"; break;
-		case "oneOf": message = "must match exactly one schema in oneOf"; break;
+		case "oneOf":
+			params.passingSchemas = Number(/\((\d+) matches\)/.exec(message)?.[1] ?? Number.NaN);
+			message = "must match exactly one schema in oneOf";
+			break;
 		case "type": params.type = value; break;
 		case "enum": params.allowedValues = value; break;
 		case "const": params.allowedValue = value; break;

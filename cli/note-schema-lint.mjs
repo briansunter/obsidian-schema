@@ -8713,7 +8713,7 @@ function explains(child, wrapper) {
     case "dependencies": {
       const key = /^Instance has "(.*)" but does not match dependant schema\.$/.exec(wrapper.error)?.[1];
       if (key === void 0) return false;
-      const escaped = encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1"));
+      const escaped = encodeURI(key.replace(/~/g, "~0").replace(/\//g, "~1")).replace(/#/g, "%23");
       return child.keywordLocation.startsWith(`${wrapper.keywordLocation}/${escaped}/`);
     }
     case "propertyNames":
@@ -8763,6 +8763,7 @@ function describeIssue(issue, value) {
       message = "must match a schema in anyOf";
       break;
     case "oneOf":
+      params.passingSchemas = Number(/\((\d+) matches\)/.exec(message)?.[1] ?? Number.NaN);
       message = "must match exactly one schema in oneOf";
       break;
     case "type":
@@ -9124,6 +9125,7 @@ function isComposite(error) {
 }
 function isBranchError(error, composite) {
   const parent = composite.instancePath;
+  if (error.params.propertyName !== composite.params.propertyName) return false;
   return error.schemaPath.startsWith(`${composite.schemaPath}/`) && (error.instancePath === parent || error.instancePath.startsWith(`${parent}/`));
 }
 function groupBranches(composite, branches) {
@@ -9138,6 +9140,7 @@ function groupBranches(composite, branches) {
 }
 function compositeMessage(error, branches) {
   if (branches.length === 0) return formatSchemaError(error);
+  if (error.keyword === "oneOf" && error.params.passingSchemas !== 0) return formatSchemaError(error);
   const groups = groupBranches(error, branches);
   const types = groups.map((group) => group.length === 1 && group[0]?.keyword === "type" && group[0].instancePath === error.instancePath && typeof group[0].params.type === "string" ? group[0].params.type : void 0);
   if (types.length > 1 && types.every((type) => type !== void 0)) {
@@ -9178,7 +9181,7 @@ function explainingBranch(composite, branches) {
   const informative = groups.filter((group) => !typeOnly(group));
   if (groups.length < 2 || informative.length !== 1) return void 0;
   const chosen = informative[0];
-  if (chosen.some(isComposite)) return void 0;
+  if (chosen.some((e) => isComposite(e) || e.keyword === "type" && e.instancePath === composite.instancePath)) return void 0;
   return chosen;
 }
 function decodeJsonPointer(pointer) {
@@ -9329,7 +9332,7 @@ function extractInlineTags(body) {
       lines.push("");
     } else lines.push(line);
   }
-  const text = lines.join("\n").replace(/(`+)((?:(?!\n[ \t]*\n)[\s\S])*?)\1(?!`)/g, " ").replace(/%%[\s\S]*?%%/g, " ").replace(/\$\$[\s\S]*?\$\$/g, " ").replace(/\$(?=[^\s$])[^$\n]*?[^\s$\\]\$|\$[^\s$]\$/g, " ").replace(/!?\[\[[^\]\n]*\]\]/g, " ").replace(/\]\([^)\n]*\)/g, "] ").replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, " ");
+  const text = lines.join("\n").replace(/(`+)((?:(?!\n[ \t]*\n)[\s\S])*?)\1(?!`)/g, " ").replace(/%%[\s\S]*?%%/g, " ").replace(/\$\$[\s\S]*?\$\$/g, " ").replace(/\$(?=[^\s$])[^$\n]*?[^\s$\\]\$|\$[^\s$]\$/g, " ").replace(/!?\[\[[^\]\n]*\]\]/g, " ").replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, " ").replace(/\]\([^)\n]*\)/g, "] ");
   const tags = [];
   for (const match of text.matchAll(TAG_PATTERN)) {
     const tag = match[2];
@@ -9418,7 +9421,7 @@ async function main() {
   const configPath = options.schema ? path.resolve(options.schema) : path.join(root, "note-schema.json");
   const config = compileConfigFromText(await readFile(configPath, "utf8"));
   for (const issue of config.configIssues) console.error(`${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
-  if (!config.compiledRules.length) return 2;
+  if (config.configIssues.length && !config.compiledRules.length) return 2;
   if (options.rule && !config.compiledRules.some((item) => item.rule.id === options.rule)) throw new Error(`Unknown rule: ${options.rule}`);
   const rules = config.compiledRules.filter((item) => item.rule.enabled !== false && (!options.rule || item.rule.id === options.rule));
   const schemaFile = await realpath(configPath);

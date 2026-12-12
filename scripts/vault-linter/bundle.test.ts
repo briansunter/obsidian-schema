@@ -15,7 +15,8 @@ test("the committed CLI bundle matches the current sources", async () => {
 	const dir = await mkdtemp(path.join(tmpdir(), "note-schema-bundle-"));
 	try {
 		const outfile = path.join(dir, "note-schema-lint.mjs");
-		const command = script.replace(`--outfile=${COMMITTED}`, `--outfile=${outfile}`);
+		const quoted = `'${outfile.replace(/'/g, "'\\''")}'`;
+		const command = script.replace(`--outfile=${COMMITTED}`, `--outfile=${quoted}`);
 		const proc = Bun.spawn(["sh", "-c", command], {
 			cwd: root,
 			env: { ...process.env, PATH: `${path.join(root, "node_modules", ".bin")}${path.delimiter}${process.env.PATH ?? ""}` },
