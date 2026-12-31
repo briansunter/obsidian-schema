@@ -15,7 +15,9 @@ import type { CompiledRule } from "./validator";
 import { evaluateNote } from "./validator";
 import { summarizeValidation } from "./validation-summary";
 
-type Listener = () => void;
+// A progress-only tick changes no results. Views can update the counter without
+// listing the vault, sorting paths, or replacing the focused row.
+type Listener = (change: "state" | "progress") => void;
 
 type RunStatus = "ok" | "partial" | "failed" | "not-run";
 
@@ -169,11 +171,11 @@ export class ValidationService {
 		return () => this.listeners.delete(listener);
 	}
 
-	private emit() {
+	private emit(change: "state" | "progress" = "state") {
 		const snapshot = [...this.listeners];
 		for (const l of snapshot) {
 			try {
-				l();
+				l(change);
 			} catch (err) {
 				console.error("ValidationService subscriber threw:", err);
 			}
@@ -208,7 +210,7 @@ export class ValidationService {
 	}
 
 	/** Centralized note eligibility: only md notes that are not the schema file. */
-	private isEligibleFile(file: TFile): boolean {
+	isEligibleFile(file: TFile): boolean {
 		return ValidationService.isEligiblePath(
 			file.path,
 			file.extension,
@@ -368,6 +370,17 @@ export class ValidationService {
 		return this.state.configLoaded && this.activeSnapshot.rules.length > 0;
 	}
 
+	/** Display only rule names from a completed check against the active schema. */
+	getMatchedRuleNames(path: string): string[] {
+		const outcome = this.state.noteOutcomes?.[path];
+		if (!outcome || outcome.configGeneration !== this.activeSnapshot.generation ||
+			(outcome.kind !== "valid" && outcome.kind !== "invalid")) return [];
+		const ids = new Set(outcome.matchedRuleIds);
+		return this.activeSnapshot.rules
+			.filter(({ rule }) => ids.has(rule.id))
+			.map(({ rule }) => rule.name);
+	}
+
 	/** Reload the schema config, then re-validate the whole vault. */
 	async refresh(): Promise<void> {
 		await this.reloadConfig();
@@ -525,7 +538,7 @@ export class ValidationService {
 			}
 			const { matchedRuleIds, issues } = evaluateNote({
 				data: built.data,
-				rules: [...snap.rules],
+				rules: snap.rules,
 				filePath: file.path,
 			});
 
@@ -839,6 +852,20 @@ export class ValidationService {
 		}
 	}
 
+	private publishProgress(completed: number, total: number, batchPending: string[] = []): void {
+		const scanProgress = { completed, total };
+		if (batchPending.length) {
+			// Pending notes must be discoverable by retries before the next batch.
+			const pending = new Set([...(this.state.pendingFiles ?? []), ...batchPending]);
+			if (pending.size !== this.state.pendingFiles?.length) {
+				this.setState({ scanProgress, pendingFiles: [...pending] });
+				return;
+			}
+		}
+		this.state = { ...this.state, scanProgress };
+		this.emit("progress");
+	}
+
 	private async runScanOnce(): Promise<ScanCompletion> {
 		if (this.disposed) return { kind: "cancelled" };
 		const snap = this.activeSnapshot;
@@ -889,9 +916,7 @@ export class ValidationService {
 			.filter((f) => this.isEligibleFile(f));
 		for (const f of files) candidates.set(f.path, f);
 		// Progress only; pendingFiles keeps genuine metadata-pending markers.
-		this.setState({
-			scanProgress: { completed: 0, total: files.length },
-		});
+		this.publishProgress(0, files.length);
 
 		const BATCH_SIZE = 50;
 		for (let i = 0; i < files.length; i += BATCH_SIZE) {
@@ -952,7 +977,7 @@ export class ValidationService {
 					}
 					const { matchedRuleIds, issues } = evaluateNote({
 						data: built.data,
-						rules: [...snap.rules],
+						rules: snap.rules,
 						filePath: file.path,
 					});
 					if (issues.length > 0) {
@@ -996,20 +1021,7 @@ export class ValidationService {
 
 			if (i + BATCH_SIZE < files.length) {
 				if (!this.disposed && this.activeSnapshot === snap) {
-					// Union only: single-file resolutions that happened inside
-					// subscriber notifications below can only remove entries
-					// afterwards, never resurrect them here.
-					const merged = new Set([
-						...(this.state.pendingFiles ?? []),
-						...batchPending,
-					]);
-					this.setState({
-						pendingFiles: [...merged],
-						scanProgress: {
-							completed: Math.min(i + BATCH_SIZE, files.length),
-							total: files.length,
-						},
-					});
+					this.publishProgress(i + BATCH_SIZE, files.length, batchPending);
 				}
 				await this.yieldScheduler();
 			}

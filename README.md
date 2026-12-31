@@ -264,7 +264,7 @@ Use Draft 7 keywords for validation. These examples cover common note types:
 { "type": "object", "required": ["author", "pages"] }
 ```
 
-A `required` failure surfaces as `must have required property "author"`.
+A missing `author` appears in the sidebar as **Missing required property** with the field name `author`.
 
 ### Optional fields that may be absent or `null`
 
@@ -478,9 +478,13 @@ If you do need a closed shape, a top-level `additionalProperties` ignores the ke
 
 ## Sidebar view
 
-Select **Vault** to see how many notes have been checked. During a scan, the sidebar shows progress. Use **Filter by note path** to find a note by name or folder. For large result sets, **Show more** reveals the next group of notes.
+Select **Vault** to follow a scan and see how many notes have been checked. For large result sets, **Show more** reveals the next group of notes.
 
-Select **Current note** for the open note’s result and check time. The sidebar follows the note when you navigate or move it. It also shows when no rule matched, when metadata is pending, and when a note needs revalidation. Issues retained from a previous check are labeled.
+- Search by note path, property, rule name or ID, or message. For example, `Books author` finds author issues in the Books folder. Each search term must match the same issue or its note path.
+- When multiple rules report issues, choose a rule from **All rules** to narrow the list. The header keeps the vault total. Below the search box, the counts reflect your filters.
+- Press **Enter** in search to focus the first matching note. Press **Escape** in search or select **Clear filters** to reset both filters.
+
+Select **Current note** for the open note’s result, check time and matching rules. Select **Check note** to recheck just this note after an edit. Return to **Vault** to resume your filtered list. The sidebar follows the note when you navigate or move it. It also shows when no rule matched, when metadata is pending, and when a note needs revalidation. Issues retained from a previous check are labeled.
 
 Each result shows the note path, issue message, rule name, and affected property. Select a file header or issue to open the note. **Validate vault** refreshes the whole vault from either scope. The **Validate current note** command opens the results for that note.
 

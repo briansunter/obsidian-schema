@@ -1110,6 +1110,38 @@ describe("restoration lifecycle (C01/C02/C03)", () => {
 });
 
 describe("completion, failure, and summary", () => {
+	test("progress-only ticks preserve results but a new pending note notifies result subscribers", async () => {
+		const { app, svc } = await makeScannedService(151);
+		app.setCache("n51.md", null);
+		const updates: string[] = [];
+		svc.subscribe((change) => {
+			const { scanProgress, pendingFiles } = svc.getState();
+			if (!scanProgress) return;
+			updates.push(`${change} ${scanProgress.completed} ${pendingFiles?.length}`);
+		});
+		await svc.validateVault();
+		expect(updates).toEqual(["progress 0 0", "progress 50 0", "state 100 1", "progress 150 1"]);
+		expect(svc.getState().pendingFiles).toEqual(["n51.md"]);
+		expect(svc.getValidationSummary().status).toBe("partial");
+	});
+
+	test("current note rule names belong to the checked schema and revision", async () => {
+		const { app, svc } = await makeScannedService(1);
+		const file = app.files.get("n0.md")!.file;
+		await svc.validateVault();
+		expect(svc.getMatchedRuleNames(file.path)).toEqual(["B"]);
+		svc.noteObserved(file);
+		expect(svc.getMatchedRuleNames(file.path)).toEqual([]);
+		svc.validateFile(file);
+		expect(svc.getMatchedRuleNames(file.path)).toEqual(["B"]);
+		app.schemaContents = GOOD_A;
+		await svc.reloadConfig();
+		expect(svc.getMatchedRuleNames(file.path)).toEqual([]);
+		svc.validateFile(file);
+		expect(svc.getMatchedRuleNames(file.path)).toEqual(["A"]);
+		expect(svc.getState().noteOutcomes?.[file.path]?.kind).toBe("invalid");
+	});
+
 	test("C04 dispose during follow-up settles callers as cancelled", async () => {
 		const { svc } = await makeScannedService(55);
 		// Persistent manual gate (unlike startPausedScan, which restores the

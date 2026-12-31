@@ -103,9 +103,9 @@ export default class SchemaPlugin extends Plugin {
 		this.addSettingTab(new SchemaSettingTab(this.app, this));
 
 		this.refreshStatusBar();
-		this.unsubscribeStatusBar = this.service.subscribe(() =>
-			this.updateStatusBar(),
-		);
+		this.unsubscribeStatusBar = this.service.subscribe((change) => {
+			if (change === "state") this.updateStatusBar();
+		});
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.unloaded) return;

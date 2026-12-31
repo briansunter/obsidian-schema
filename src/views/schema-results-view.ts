@@ -1,8 +1,9 @@
 import { ItemView, Notice, TFile, setIcon, type WorkspaceLeaf } from "obsidian";
 import type { ValidationService } from "../validation-service";
 import type { ValidationState, ValidationSummary } from "../types";
-import { getNoteStatus, noteStatusLabel, resultPaths, vaultStatus, type ResultsScope } from "./results-model";
+import { getNoteStatus, noteStatusLabel, vaultStatus, type ResultsScope } from "./results-model";
 import { renderNote } from "./result-rows";
+import { VaultFilters } from "./vault-filters";
 
 export const SCHEMA_RESULTS_VIEW_TYPE = "note-schema-results";
 const PAGE_SIZE = 50;
@@ -21,11 +22,12 @@ export class SchemaResultsView extends ItemView {
 	private scopeButtons = new Map<ResultsScope, HTMLButtonElement>();
 	private summary!: HTMLElement;
 	private detail!: HTMLElement;
-	private search!: HTMLInputElement;
+	private progress!: HTMLProgressElement;
+	private checkNote!: HTMLButtonElement;
+	private filters!: VaultFilters;
 	private body!: HTMLElement;
 	private refresh!: HTMLButtonElement;
 	private openSchema!: HTMLButtonElement;
-	private paths: string[] = [];
 
 	constructor(leaf: WorkspaceLeaf, private readonly service: ValidationService, private readonly actions: Actions) {
 		super(leaf);
@@ -37,23 +39,36 @@ export class SchemaResultsView extends ItemView {
 
 	setScope(scope: ResultsScope, file?: TFile): void {
 		this.viewScope = scope;
-		if (file) this.currentFile = this.app.vault.getAbstractFileByPath(file.path) === file ? file : null;
-		if (this.body) this.render();
+		if (file) this.currentFile = this.service.isEligibleFile(file) &&
+			this.app.vault.getAbstractFileByPath(file.path) === file ? file : null;
+		if (this.body) {
+			this.render();
+			this.body.scrollTop = 0;
+		}
 	}
 
 	async onOpen(): Promise<void> {
 		const active = this.app.workspace.getActiveFile();
-		if (active?.extension === "md") this.currentFile = active;
+		if (active) this.currentFile = this.service.isEligibleFile(active) ? active : null;
 		this.contentEl.empty();
 		this.contentEl.addClass("note-schema-view");
 		this.buildToolbar();
 		this.body = this.contentEl.createDiv({ cls: "note-schema-results" });
 		this.render();
-		this.unsubscribe = this.service.subscribe(() => this.render());
+		this.unsubscribe = this.service.subscribe((change) => {
+			if (change === "progress") this.renderProgress(this.service.getState());
+			else this.render();
+		});
 		const rememberNote = (file: TFile | null) => {
-			if (file?.extension !== "md" || file === this.currentFile) return;
-			this.currentFile = file;
-			if (this.viewScope === "current") this.render();
+			// Focusing the sidebar itself can briefly leave no active file.
+			if (!file) return;
+			const note = this.service.isEligibleFile(file) ? file : null;
+			if (note === this.currentFile) return;
+			this.currentFile = note;
+			if (this.viewScope === "current") {
+				this.render();
+				this.body.scrollTop = 0;
+			}
 		};
 		this.registerEvent(this.app.workspace.on("file-open", rememberNote));
 		this.registerEvent(this.app.workspace.on("active-leaf-change", () => rememberNote(this.app.workspace.getActiveFile())));
@@ -67,7 +82,8 @@ export class SchemaResultsView extends ItemView {
 	}
 
 	private refreshCurrent(): void {
-		if (this.currentFile && this.app.vault.getAbstractFileByPath(this.currentFile.path) !== this.currentFile) {
+		if (this.currentFile && (!this.service.isEligibleFile(this.currentFile) ||
+			this.app.vault.getAbstractFileByPath(this.currentFile.path) !== this.currentFile)) {
 			this.currentFile = null;
 		}
 		if (this.viewScope === "current") this.render();
@@ -78,30 +94,36 @@ export class SchemaResultsView extends ItemView {
 		const toggle = bar.createDiv({ cls: "note-schema-scope-toggle", attr: { role: "group", "aria-label": "Results scope" } });
 		for (const scope of ["vault", "current"] as const) {
 			const button = toggle.createEl("button", { text: scope === "current" ? "Current note" : "Vault" });
-			button.addEventListener("click", () => this.setScope(scope));
+			this.registerDomEvent(button, "click", () => this.setScope(scope));
 			this.scopeButtons.set(scope, button);
 		}
 		const actions = bar.createDiv({ cls: "note-schema-actions" });
 		this.refresh = this.iconButton(actions, "refresh-cw", "Validate vault", this.actions.onValidate);
 		this.openSchema = this.iconButton(actions, "file-cog", "Open schema file", this.actions.onOpenSchema);
 
-		this.summary = this.contentEl.createDiv({ cls: "note-schema-summary", attr: { role: "status" } });
-		this.detail = this.contentEl.createDiv({ cls: "note-schema-detail" });
-		this.search = this.contentEl.createEl("input", {
-			cls: "note-schema-filter", type: "search", placeholder: "Filter by note path…",
-			attr: { "aria-label": "Filter by note path" },
+		const status = this.contentEl.createDiv({ cls: "note-schema-status-row" });
+		const labels = status.createDiv();
+		this.summary = labels.createDiv({ cls: "note-schema-summary", attr: { role: "status" } });
+		this.detail = labels.createDiv({ cls: "note-schema-detail" });
+		this.checkNote = status.createEl("button", { text: "Check note", attr: { title: "Validate current note" } });
+		this.registerDomEvent(this.checkNote, "click", () => {
+			const file = this.currentFile;
+			if (file && this.service.isEligibleFile(file) && !this.service.getState().isRunning) {
+				this.service.validateFile(file);
+			}
 		});
-		this.search.hidden = true;
-		this.search.addEventListener("input", () => {
+		this.progress = this.contentEl.createEl("progress", { attr: { "aria-label": "Vault scan progress" } });
+		this.filters = new VaultFilters(this, this.contentEl, () => {
 			this.limit = PAGE_SIZE;
 			this.renderRows(this.service.getState());
-		});
+			this.body.scrollTop = 0;
+		}, () => this.body.querySelector<HTMLElement>(".note-schema-file-header")?.focus());
 	}
 
 	private iconButton(root: HTMLElement, icon: string, label: string, callback: () => void): HTMLButtonElement {
 		const button = root.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label, title: label } });
 		setIcon(button, icon);
-		button.addEventListener("click", () => {
+		this.registerDomEvent(button, "click", () => {
 			if (button.getAttribute("aria-disabled") !== "true") callback();
 		});
 		return button;
@@ -113,12 +135,22 @@ export class SchemaResultsView extends ItemView {
 		for (const [scope, button] of this.scopeButtons) button.setAttr("aria-pressed", String(scope === this.viewScope));
 		this.refresh.setAttr("aria-disabled", String(state.isRunning || model.status === "loading"));
 		this.openSchema.disabled = !state.schemaFileExists;
-		const showNotes = state.configStatus === "ready";
-		this.paths = showNotes && this.viewScope === "vault" ? resultPaths(state) : [];
-		if (this.viewScope !== "vault") this.search.hidden = true;
-		else if (model.status !== "loading") this.search.hidden = !showNotes || (!this.paths.length && !this.search.value);
+		this.checkNote.hidden = this.viewScope !== "current" || state.configStatus !== "ready" ||
+			!this.currentFile || !this.service.isEligibleFile(this.currentFile);
+		this.checkNote.disabled = state.isRunning;
+		this.filters.update(state, this.viewScope === "vault");
 		this.renderStatus(state, model);
 		this.renderRows(state);
+	}
+
+	private renderProgress(state: ValidationState): void {
+		this.progress.hidden = !state.scanProgress;
+		if (!state.scanProgress) return;
+		const { completed, total } = state.scanProgress;
+		this.progress.max = Math.max(total, 1);
+		this.progress.value = completed;
+		this.detail.setText(`${completed} of ${total} notes scanned`);
+		this.detail.hidden = false;
 	}
 
 	private renderStatus(state: ValidationState, model: ValidationSummary): void {
@@ -129,12 +161,13 @@ export class SchemaResultsView extends ItemView {
 			text = path ? noteStatusLabel(getNoteStatus(state, path), state.issuesByFile[path]?.length ?? 0) : "No current note";
 		}
 		if (this.summary.textContent !== text) this.summary.setText(text);
+		this.renderProgress(state);
+		if (state.scanProgress) return;
 		let detail = "";
-		if (state.scanProgress) {
-			detail = `${state.scanProgress.completed} of ${state.scanProgress.total} notes scanned`;
-		} else if (isCurrent) {
+		if (isCurrent) {
 			const outcome = this.currentFile && state.noteOutcomes?.[this.currentFile.path];
-			if (outcome?.checkedAt && ["valid", "invalid", "unmatched"].includes(outcome.kind)) {
+			if (outcome?.checkedAt && outcome.configGeneration === state.configGeneration &&
+				["valid", "invalid", "unmatched"].includes(outcome.kind)) {
 				detail = `Checked ${new Date(outcome.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 			}
 		} else if (state.configStatus === "ready" && model.coverageKnown) {
@@ -147,8 +180,10 @@ export class SchemaResultsView extends ItemView {
 	private renderRows(state: ValidationState): void {
 		const focused = this.body.ownerDocument.activeElement;
 		const key = focused && this.body.contains(focused) ? focused.getAttribute("data-focus-key") : null;
+		const scrollTop = this.body.scrollTop;
 		this.body.empty();
 		this.renderContent(state);
+		this.body.scrollTop = scrollTop;
 		if (key) {
 			this.body.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 		}
@@ -174,20 +209,24 @@ export class SchemaResultsView extends ItemView {
 		if (state.configStatus === "empty") this.hint("Add a rule to the schema file to start checking notes.");
 		if (state.configStatus !== "ready") return;
 		if (this.viewScope === "current") {
-			if (this.currentFile) renderNote(this.body, state, this.currentFile.path, this.openNote, state.isRunning || !!state.configIssues.length);
-			else this.hint("Open a Markdown note to see its results.");
+			if (this.currentFile) {
+				renderNote(this.body, state, this.currentFile.path, this.openNote, {
+					showStatus: state.isRunning || !!state.configIssues.length,
+					matchedRules: this.service.getMatchedRuleNames(this.currentFile.path),
+				});
+			} else this.hint("Open a Markdown note to see its results.");
 			return;
 		}
 
-		const query = this.search.value.trim().toLowerCase();
-		const matches = query ? this.paths.filter((p) => p.toLowerCase().includes(query)) : this.paths;
-		if (query && !matches.length) this.hint("No note paths match this filter.");
-		for (const path of matches.slice(0, this.limit)) renderNote(this.body, state, path, this.openNote);
+		const matches = this.filters.results(state);
+		for (const { path, issues } of matches.slice(0, this.limit)) {
+			renderNote(this.body, state, path, this.openNote, { issues });
+		}
 		if (matches.length > this.limit) {
 			const more = this.body.createEl("button", { text: `Show ${Math.min(PAGE_SIZE, matches.length - this.limit)} more` });
 			more.dataset.focusKey = "more";
 			more.addEventListener("click", () => {
-				const firstNew = matches[this.limit];
+				const firstNew = matches[this.limit]?.path;
 				this.limit += PAGE_SIZE;
 				this.renderRows(state);
 				this.body.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(JSON.stringify([firstNew]))}"]`)?.focus();

@@ -265,7 +265,7 @@ export interface EvaluationResult {
 
 export function evaluateNote(args: {
 	data: NoteValidationData;
-	rules: CompiledRule[];
+	rules: readonly CompiledRule[];
 	filePath: string;
 }): EvaluationResult {
 	const { data, rules, filePath } = args;
@@ -326,7 +326,7 @@ export function evaluateNote(args: {
 
 export function validateNote(args: {
 	data: NoteValidationData;
-	rules: CompiledRule[];
+	rules: readonly CompiledRule[];
 	filePath: string;
 }): RichValidationIssue[] {
 	return evaluateNote(args).issues;

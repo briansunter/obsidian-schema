@@ -1,15 +1,20 @@
 .note-schema-view {
+	display: flex;
+	flex-direction: column;
 	padding: var(--size-4-3);
 	color: var(--text-normal);
 	font-size: var(--font-ui-small);
 	overflow-wrap: anywhere;
 }
 
+.note-schema-view > * { flex-shrink: 0; }
 .note-schema-view [hidden] { display: none; }
 
 .note-schema-toolbar,
 .note-schema-scope-toggle,
 .note-schema-actions,
+.note-schema-status-row,
+.note-schema-filter-feedback,
 .note-schema-issue-meta {
 	display: flex;
 	align-items: center;
@@ -48,12 +53,56 @@
 }
 
 .note-schema-actions button { min-height: 30px; min-width: 30px; }
-.note-schema-summary { margin-top: 14px; font-size: var(--font-ui-medium); font-weight: var(--font-semibold); }
+.note-schema-actions button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+.note-schema-status-row, .note-schema-filter-feedback {
+	justify-content: space-between;
+	gap: 4px 8px;
+	flex-wrap: wrap;
+}
+.note-schema-status-row { margin-top: 12px; }
+.note-schema-summary { font-size: var(--font-ui-medium); font-weight: var(--font-semibold); }
+.note-schema-view progress {
+	width: 100%;
+	height: 4px;
+	margin-top: 8px;
+	accent-color: var(--interactive-accent);
+}
 .note-schema-detail, .note-schema-hint, .note-schema-file-path,
 .note-schema-issue-meta, .note-schema-previous { color: var(--text-muted); }
 .note-schema-detail { margin-top: 3px; font-variant-numeric: tabular-nums; }
-.note-schema-filter { width: 100%; margin-top: 12px; }
-.note-schema-results { margin-top: 12px; }
+.note-schema-filters {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 6px;
+	margin-top: 12px;
+}
+.note-schema-filters input[type="search"], .note-schema-filters select {
+	width: 100%;
+	min-width: 0;
+	text-overflow: ellipsis;
+}
+.note-schema-filter-feedback {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+.note-schema-filter-feedback button {
+	background: transparent;
+	box-shadow: none;
+	padding: 2px 4px;
+	height: auto;
+	min-height: 24px;
+	font-size: inherit;
+	color: var(--text-accent);
+}
+.note-schema-filter-feedback button:hover { background: var(--background-modifier-hover); }
+.note-schema-results {
+	margin-top: 12px;
+	flex: 1 1 auto;
+	min-height: 100px;
+	overflow-y: auto;
+}
+.note-schema-results > button { width: 100%; }
 .note-schema-file-group, .note-schema-config-error {
 	background: var(--background-primary);
 	border: 1px solid var(--background-modifier-border);
@@ -97,12 +146,26 @@
 .note-schema-view .note-schema-file-header:hover,
 .note-schema-view .note-schema-issue:hover { background: var(--background-modifier-hover); }
 .note-schema-view button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: -2px; }
-.note-schema-issue-meta { margin-top: 4px; gap: 4px 8px; flex-wrap: wrap; font-size: var(--font-ui-smaller); }
-.note-schema-issue-meta code, .note-schema-config-error code { font-size: inherit; }
+.note-schema-issue-meta { margin-bottom: 4px; gap: 4px 8px; flex-wrap: wrap; font-size: var(--font-ui-smaller); }
+.note-schema-issue-meta code, .note-schema-config-error code { font-size: inherit; white-space: normal; }
+.note-schema-issue-meta code {
+	padding: 1px 4px;
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	border-radius: 4px;
+}
 .note-schema-issue-rule { color: var(--text-accent); }
+.note-schema-issue-message { display: block; line-height: 1.4; }
 .note-schema-note-status, .note-schema-previous, .note-schema-file-error { padding: 6px 10px; }
 .note-schema-previous { font-size: var(--font-ui-smaller); }
 .note-schema-file-error { color: var(--text-error); }
 .note-schema-config-error { border-inline-start: 3px solid var(--text-error); padding: 8px 10px 8px 26px; }
 .note-schema-config-error code { display: block; }
 .note-schema-status { cursor: pointer; }
+
+.is-mobile .note-schema-toolbar, .is-mobile .note-schema-actions { gap: 2px; }
+.is-mobile .note-schema-scope-toggle button { padding-inline: 5px; }
+.is-mobile .note-schema-actions button { min-width: 36px; }
+.is-mobile .note-schema-view button,
+.is-mobile .note-schema-filters select,
+.is-mobile .note-schema-filters input { min-height: 36px; }
